@@ -58,11 +58,6 @@ impl Config {
         if matches!(url.host_str(), Some("0.0.0.0" | "[::]")) {
             return Err("Public origin must use a real address, not wildcard 0.0.0.0 or [::]");
         }
-        if url.scheme() == "http"
-            && !["127.0.0.1", "localhost", "[::1]"].contains(&url.host_str().unwrap())
-        {
-            return Err("Non-loopback public origins require HTTPS");
-        }
         if admin.len() < 32
             || admin.len() > 512
             || !admin.is_ascii()
@@ -609,7 +604,9 @@ mod tests {
     #[test]
     fn configuration_rejects_unsafe_origins() {
         for bad in [
-            "http://192.168.1.5:8787",
+            "http://0.0.0.0:18787",
+            "http://[::]:18787",
+            "https://0:18787",
             "file:///x",
             "https://host/path",
             "https://u:p@host",
@@ -617,6 +614,8 @@ mod tests {
         ] {
             assert!(Config::new(bad, "a".repeat(64)).is_err(), "{bad}");
         }
+        assert!(Config::new("http://192.168.1.5:18787", "a".repeat(64)).is_ok());
+        assert!(Config::new("http://share.example.lan:18787", "a".repeat(64)).is_ok());
         assert!(Config::new("https://share.example.test", "a".repeat(64)).is_ok());
         assert!(Config::new("http://[::1]:8787", "a".repeat(64)).is_ok());
     }

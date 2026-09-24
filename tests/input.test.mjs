@@ -44,17 +44,19 @@ test('input rate limits refill over time and reset on a new grant', () => {
   for (let i = 1; i <= 180; i++) assert.ok(gate.accept(text(i)));
   assert.equal(gate.accept(text(181)), null); now += 1000; assert.ok(gate.accept(text(182)));
 });
-test('only loopback HTTP or HTTPS service origins are accepted', () => {
+test('LAN HTTP and optional HTTPS service origins are accepted', () => {
   assert.equal(serverOrigin('http://127.0.0.1:18787'), 'http://127.0.0.1:18787');
   assert.equal(serverOrigin('https://share.example.test/'), 'https://share.example.test');
-  for (const bad of ['http://192.168.1.5:18787', 'https://a.test/path', 'https://u:p@a.test', 'file:///x', 'https://a.test/#x']) assert.throws(() => serverOrigin(bad));
+  assert.equal(serverOrigin('http://192.168.1.5:18787'), 'http://192.168.1.5:18787');
+  assert.equal(serverOrigin('http://share.example.lan:18787'), 'http://share.example.lan:18787');
+  for (const bad of ['http://a.test/path', 'https://a.test/path', 'https://u:p@a.test', 'file:///x', 'https://a.test/#x']) assert.throws(() => serverOrigin(bad));
   assert.equal(sameOrigin('https://a.test/account', 'https://a.test'), true);
   assert.equal(sameOrigin('https://a.test.evil.test', 'https://a.test'), false);
   assert.equal(sameOrigin('javascript:alert(1)', 'https://a.test'), false);
 });
 
 test('wildcard listen addresses cannot become browser service origins', () => {
-  for (const url of ['https://0.0.0.0:18787', 'https://[::]:18787', 'https://0:18787']) {
+  for (const url of ['http://0.0.0.0:18787', 'http://[::]:18787', 'http://0:18787', 'https://0.0.0.0:18787', 'https://[::]:18787', 'https://0:18787']) {
     assert.throws(() => serverOrigin(url));
   }
 });

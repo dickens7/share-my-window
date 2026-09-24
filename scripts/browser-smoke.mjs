@@ -9,6 +9,8 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inputCommand, parseInput } from '../extension/core.js';
 
+const lanHttp = process.argv.includes('--lan-http');
+const reportSuffix = lanHttp ? '-lan-http' : '';
 const browserPath = process.env.SWM_TEST_BROWSER || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 if (!existsSync(browserPath)) throw new Error('Set SWM_TEST_BROWSER to a Chrome/Chromium executable. No browser is installed automatically.');
 const profile = await mkdtemp(join(tmpdir(), 'swm-isolated-smoke-'));
@@ -61,11 +63,17 @@ class CDP {
   }
 }
 try {
-  const port = await freePort(); const origin = `http://127.0.0.1:${port}`;
+  const port = await freePort(); let origin = `http://127.0.0.1:${port}`;
   const admin = 'isolated-smoke-test-'.repeat(4);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SWM_')));
   Object.assign(env, { SWM_ADMIN_TOKEN: admin, SWM_BIND: `127.0.0.1:${port}`, SWM_PUBLIC_ORIGIN: origin });
-  server = spawn(resolve('target/debug/share-my-window' + (process.platform === 'win32' ? '.exe' : '')), [], { env, stdio: 'ignore', windowsHide: true });
+  if (lanHttp) { env.SWM_BIND = `0.0.0.0:${port}`; delete env.SWM_PUBLIC_ORIGIN; }
+  server = spawn(process.env.SWM_TEST_BINARY || resolve('target/debug/share-my-window' + (process.platform === 'win32' ? '.exe' : '')), [], { env, windowsHide: true });
+  let serverOutput = '';
+  server.stdout.on('data', data => serverOutput += data); server.stderr.on('data', data => serverOutput += data);
+  if (lanHttp) origin = await waitFor(() => serverOutput.match(/Share My Window \S+ - (http:\/\/[^\s]+)/)?.[1], 'LAN HTTP advertised address');
+  report.transport = { mode: lanHttp ? 'LAN HTTP (non-secure browser context)' : 'loopback HTTP', origin };
+
   await waitFor(async () => (await fetch(origin + '/health')).ok, 'server');
   browser = spawn(browserPath, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     '--disable-sync', '--disable-background-networking', '--autoplay-policy=no-user-gesture-required',
@@ -78,7 +86,7 @@ try {
   report.browser = await control.command('Browser.getVersion');
   console.log('Browser', report.browser.product);
   const room = await (await fetch(origin + '/api/rooms', { method: 'POST', headers: { Authorization: `Bearer ${admin}` } })).json();
-  owner = await websocket(`ws://127.0.0.1:${port}/ws`);
+  owner = await websocket(origin.replace('http:', 'ws:') + '/ws');
   const inbox = [];
   owner.addEventListener('message', event => inbox.push(JSON.parse(event.data)));
   const send = message => owner.send(JSON.stringify(message));
@@ -90,6 +98,13 @@ try {
   await host.evaluate("document.cookie = 'swm_test_session=already-open; path=/; SameSite=Lax'; document.querySelector('#editor').value = 'Original state'; true");
   const viewer = await control.page(`${origin}/#room=${room.room}&token=${room.viewerToken}`);
   await waitFor(() => viewer.evaluate("Boolean(document.querySelector('#invite-ready') && !document.querySelector('#invite-ready').hidden)"), 'receiver initialization');
+  report.transport.isSecureContext = await viewer.evaluate('window.isSecureContext');
+  if (lanHttp) {
+    assert.equal(report.transport.isSecureContext, false);
+    assert.equal(await viewer.evaluate('typeof RTCPeerConnection'), 'function');
+    assert.equal(await viewer.evaluate("document.querySelector('#transport-warning').hidden"), false);
+    check('Real LAN HTTP receiver runs in a non-secure context without browser security bypass flags');
+  }
   assert.equal(await viewer.evaluate('location.hash'), ''); check('Invitation removed from browser address bar');
   await viewer.evaluate("document.querySelector('#name').value = 'Isolated smoke'; document.querySelector('#join-form').requestSubmit(); true");
   await waitFor(() => take('pending'), 'approval request');
@@ -154,7 +169,7 @@ try {
   await delay(100);
   assert.equal((await host.evaluate('smoke.inputs')).length, countBefore); check('Revocation disables input even when receiver DOM controls are re-enabled');
   const screenshot = await viewer.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
-  await writeFile('.local/receiver-smoke.png', Buffer.from(screenshot.data, 'base64'));
+  await writeFile(`.local/receiver-smoke${reportSuffix}.png`, Buffer.from(screenshot.data, 'base64'));
   send({ type: 'end' });
   await waitFor(() => viewer.evaluate("document.querySelector('#video').srcObject === null && document.querySelector('#status').textContent === '已断开'"), 'end cleanup');
   check('Ending the session clears receiver media and control state');
@@ -171,5 +186,5 @@ try {
   server?.kill();
   await delay(200); await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
   report.finishedAt = new Date().toISOString();
-  await writeFile('.local/browser-smoke-report.json', JSON.stringify(report, null, 2));
+  await writeFile(`.local/browser-smoke-report${reportSuffix}.json`, JSON.stringify(report, null, 2));
 }

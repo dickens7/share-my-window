@@ -43,6 +43,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     });
     println!("Share My Window 0.1.0 - {}", state.config.public_origin);
     println!("Configured listener: {bind}");
+    println!("Public address source: {}", network.origin_source);
+    if cert.is_none() {
+        eprintln!(
+            "WARNING: HTTP listener; signaling and access tokens are not encrypted on this connection. Use a trusted LAN or configure optional TLS/a trusted HTTPS reverse proxy."
+        );
+    }
     println!("Local console is trusted. Do not share the owner token with viewers.");
     if generated {
         println!("Owner setup token: {admin}");

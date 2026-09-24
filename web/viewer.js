@@ -2,6 +2,7 @@ import { parseInvite, videoPoint, wheelPixels, validGate } from './viewer-core.j
 import { EDIT_KEYS } from './protocol.js';
 const $ = id => document.getElementById(id);
 const video = $('video');
+$('transport-warning').hidden = location.protocol !== 'http:';
 let invitation = null, context = null, inputEnabled = false, composing = false;
 let pressed = new Map(), pointerDown = false, lastPoint = null, lastMove = 0;
 const notice = text => { $('notice').textContent = text; };
@@ -91,7 +92,7 @@ async function makePeer(s, offer) {
   for (const ice of s.ice.splice(0)) await pc.addIceCandidate(ice);
   await pc.setLocalDescription(await pc.createAnswer());
   signal(s, { type: 'signal', kind: 'answer', value: pc.localDescription.toJSON() });
-  s.peerTimer = setTimeout(() => finish(s, '点对点连接超时。请检查同局域网、证书和网络隔离设置。'), 25000);
+  s.peerTimer = setTimeout(() => finish(s, '点对点连接超时。请检查局域网连通性、防火墙和网络隔离设置。'), 25000);
 }
 async function receive(s, message) {
   if (s.ended) return;
@@ -116,7 +117,7 @@ $('join-form').onsubmit = event => {
   event.preventDefault();
   if (context && !context.ended) return;
   try {
-    if (!window.isSecureContext || typeof RTCPeerConnection === 'undefined') throw new Error('请使用支持 WebRTC 的浏览器，通过可信 HTTPS 或本机 loopback 打开页面。');
+    if (typeof RTCPeerConnection !== 'function' || typeof WebSocket !== 'function') throw new Error('当前浏览器或策略不支持 WebRTC/WebSocket，请更换兼容浏览器或检查策略。');
     const invite = invitation || parseInvite($('invite').value.trim(), location.origin);
     const name = $('name').value.trim() || '访客';
     if ([...name].length > 64 || /[\x00-\x1F\x7F]/u.test(name)) throw new Error('请填写 64 字符以内的显示名。');
@@ -137,7 +138,7 @@ $('join-form').onsubmit = event => {
       try { const message = JSON.parse(event.data); s.chain = s.chain.then(() => receive(s, message)).catch(error => finish(s, error.message)); }
       catch { finish(s, '信令格式错误。'); }
     };
-    s.ws.onerror = () => finish(s, '无法连接配对服务。请检查服务地址和可信证书。');
+    s.ws.onerror = () => finish(s, '无法连接配对服务。请检查服务地址、防火墙；使用 HTTPS 时也请检查证书。');
     s.ws.onclose = () => finish(s, '配对连接已关闭。');
     s.joinTimer = setTimeout(() => finish(s, '接入请求超时。'), 8000);
     $('join-panel').hidden = true; $('leave').disabled = false;

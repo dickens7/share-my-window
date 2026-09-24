@@ -29,7 +29,7 @@ globalThis.chrome = {
 };
 globalThis.fetch = async (_url, options) => options.method === 'DELETE' ? new Response(null, { status: 204 }) :
   new Response(JSON.stringify({ room: 'a'.repeat(64), hostToken: 'b'.repeat(64), viewerToken: 'c'.repeat(64),
-    publicOrigin: 'http://127.0.0.1:18787', expiresAt: Date.now() + 60000 }), { status: 201 });
+    publicOrigin: 'http://192.168.1.20:18787', expiresAt: Date.now() + 60000 }), { status: 201 });
 await import('../extension/worker.js');
 function rpc(command, extra = {}, fromEngine = false) {
   return new Promise(resolve => listener({ target: 'worker', command, ...extra }, { id, url: base + (fromEngine ? 'offscreen.html' : 'popup.html') }, resolve));
@@ -37,7 +37,7 @@ function rpc(command, extra = {}, fromEngine = false) {
 after(async () => { await rpc('stop'); globalThis.fetch = originalFetch; delete globalThis.chrome; });
 
 test('worker preserves original tab and enforces approval, revocation and queued-input invalidation', async () => {
-  const started = await rpc('start', { tabId: 7, server: 'http://127.0.0.1:18787', admin: 'x'.repeat(64) });
+  const started = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) });
   assert.equal(started.ok, true); assert.equal(started.value.tabId, 7);
   const sessionId = events.find(message => message.command === 'capture').sessionId;
   const engine = (command, extra = {}) => rpc(command, { sessionId, ...extra }, true);
