@@ -11,6 +11,7 @@ function run(command, args, capture = false) {
   if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || `${command} failed`);
   return result.stdout?.trim();
 }
+const buildRoot = resolve(process.env.CARGO_TARGET_DIR || 'target');
 run('cargo', ['build', '--release', '--locked']);
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
 const commit = run('git', ['rev-parse', '--short', 'HEAD'], true);
@@ -20,7 +21,7 @@ const output = resolve('dist', name);
 const archive = output + '.zip';
 if (existsSync(output) || existsSync(archive)) throw new Error(`Output already exists; preserve or explicitly remove it before repackaging: ${output}`);
 mkdirSync(output, { recursive: true });
-cpSync('target/release/share-my-window.exe', join(output, 'share-my-window.exe'));
+cpSync(join(buildRoot, 'release', 'share-my-window.exe'), join(output, 'share-my-window.exe'));
 cpSync('extension', join(output, 'extension'), { recursive: true });
 cpSync('docs', join(output, 'docs'), { recursive: true });
 cpSync('README.md', join(output, 'README.md'));

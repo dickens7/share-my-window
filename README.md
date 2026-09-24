@@ -1,12 +1,16 @@
 # Share My Window
 
-把**已经打开、保持登录状态的浏览器页面**直接分享给另一台电脑使用。当前版本：**0.2.0**。
+把**已经打开、保持登录状态的浏览器页面**直接分享给另一台电脑使用。当前版本：**0.2.1**。
 
 ## 使用方式
 
 分享者打开扩展，点击「开始分享」，把链接发出去；接收者打开链接就能操作。没有申请观看、批准、授予控制或接管开关，也没有独立的文字输入面板。点击画面中的输入位置即可打字、使用中文输入法和粘贴文本。
 
 接收画面占满浏览器可用窗口。调整窗口大小后，原页面的 CSS 视口、DPR 和视频捕获尺寸自动同步，不是把固定分辨率的视频拉大。顶部只保留自动隐藏的连接状态、全屏和断开按钮；鼠标移到顶部即可显示。浏览器级全屏使用该按钮或 F11。
+
+0.2.1 修复了真实 tabCapture 流宽高颠倒及内部黑边：尺寸变化时以明确宽高重新创建捕获轨道，保持现有连接、原页面和直接输入。验证包含实际接收像素与四角点击，不再仅用 getDisplayMedia 代替扩展链路。
+
+旧服务仍在运行时，本次新版放在 `target\capture-fix\release`；关闭旧服务后复制到原 `target\release` 再启动，具体命令见 [升级步骤](docs/RUNBOOK.md#更新已有安装)。
 
 ## 启动
 
@@ -34,7 +38,8 @@ $env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787" # 换成实际局域网 IP
 
 ```powershell
 node scripts/verify.mjs
-node scripts/verify.mjs --browser --lan-http
+node scripts/verify.mjs --browser --lan-http --tab-capture
+node scripts/extension-smoke.mjs --lan-http
 node scripts/package.mjs
 ```
 

@@ -1,55 +1,54 @@
-# 0.2 已执行测试与验收范围
+# 0.2.1 捕获尺寸修复：实测记录
 
-日期：2026-09-24。设备：Windows DESKTOP-4L9V2ID。工具链：Rust/Cargo 1.94.0、Node 24.14.0；隔离浏览器 Chrome 153.0.8010.50。
+日期：2026-09-24。Windows DESKTOP-4L9V2ID；Rust/Cargo 1.94.0、Node 24.14.0、Chrome 153.0.8010.50。
+
+## 原问题与复现
+
+用户横向接收页面收到 948 x 1912 竖向视频，内部另有黑边。新增生产扩展链路回归，以修复前的 0.2.0 扩展运行时稳定失败：接收窗口和原页面均为 1600 x 900，实际 video.videoWidth/videoHeight 却为 900 x 1600。轨道 getSettings 能报告请求尺寸，不能据此证明实际帧正确。
+
+旧的 getDisplayMedia 测试未覆盖 chrome.tabCapture 的真实行为。此次明确使用真实生产 MV3 worker、getMediaStreamId、offscreen/getUserMedia、WebRTC 和接收页，而不是以其他采集 API 代替。
+
+## 修复与结果
+
+尺寸变化时停止旧捕获轨道，以明确 min/max 宽高重新打开原标签页捕获，并用 RTCRtpSender.replaceTrack 保持原连接。不重载网页、不更换登录实例、不移动用户浏览器窗口，不添加控制开关。相同尺寸不重建；轨道替换串行、失败可重试、停止时清理。
+
+| 接收 CSS 尺寸 | DPR | 实际解码帧 |
+| --- | --- | --- |
+| 1600 x 900 | 1 | 1600 x 900 |
+| 800 x 1200 | 1 | 800 x 1200 |
+| 1440 x 900 | 2 | 2880 x 1800 |
+| 1912 x 948 | 1 | 1912 x 948 |
+
+上述每种尺寸都在接收视频中采样原页面四角的不同颜色标记，排除内部黑边、裁切和颠倒；然后点击接收画面四角，验证源页面收到正确顺序的点击。尺寸切换后仍可直接输入，原文档状态保持。
+
+停止共享后清理媒体并恢复原生布局；Chrome 的调试提示条会影响源标签页可用高度，测试模拟用户返回该标签页后，与同窗口未模拟的标签页比较，另断言整个浏览器窗口边界完全未变。返回标签页是测试动作，生产代码不执行激活/抢焦点操作。
 
 ## 执行结果
 
-| 项目 | 结果 | 范围 |
-| --- | --- | --- |
-| Rust tests | 14 项通过 | 服务 7 项 + 网络配置 7 项，默认 expiresAt=0 |
-| fmt / clippy -D warnings / JS 语法 | 通过 | 所有源码与脚本 |
-| Node tests | 31 项通过 | 输入 9、接收纯函数 4、worker 2、offscreen 1、服务 7、网络 5、防火墙脚本 3 |
-| 真实 Chrome loopback smoke | 16 个检查通过 | 真实标签页捕获、WebRTC、直接输入、自动尺寸与恢复 |
-| 真实 Chrome LAN HTTP smoke | 17 个检查通过 | 同上，加 isSecureContext=false 验证，不依赖 HTTPS |
-| Windows release build | 通过 | 0.2.0 原生 EXE，内嵌新版接收页 |
-| Release 回归 | 12 项网络/服务 + 17 个 LAN 浏览器检查通过 | 同一套输入/尺寸场景针对最终 Release EXE 再次执行 |
+| 检查 | 结果 |
+| --- | --- |
+| Rust tests / fmt / clippy | 14 项通过；格式及无警告检查通过 |
+| Node tests | 34 项通过，无跳过 |
+| 旧 getDisplayMedia 浏览器交互回归 | 16 项检查通过，保留直接输入与 IME 等验证 |
+| 真实生产扩展 loopback | 5 组检查通过，包含上表全部四种尺寸及四角像素/点击 |
+| 真实生产扩展 LAN HTTP + Release EXE | 6 组检查通过，额外验证非安全上下文 HTTP |
+| Release 服务/网络 | 12 项通过，使用随机端口，不打断现有 18787 服务 |
+| 0.2.0 对照版本 | 同一新回归按预期失败，实际帧为 900 x 1600 |
 
-网络/HTTP 回归使用自己的随机端口，未替换或中止用户测试会话。防火墙未修改。生产 offscreen 模拟测试验证自动连接握手、即刻可输入、捕获尺寸更新、编码 detail 提示与媒体关闭；worker 模拟测试验证跨站导航不结束、不需授权开关、结束清理，以及新扩展连接旧 EXE 时显示明确版本提示。
+## 自动化范围与限制
 
-## 实际解码分辨率
+浏览器均为临时独立 Chrome 配置。复制扩展后仅在临时 manifest 中预授予测试服务地址、生成测试扩展标识，并用 Chrome 的测试扩展调用许可自动触发采集；生产 JavaScript 不修改，不改变用户扩展权限、账号或代理配置。使用 Chrome 的扩展调试 API 完成加载与点击，不关闭网页安全或证书检查。
 
-以下不是 CSS 拉伸测量，而是接收 video.videoWidth/videoHeight。测试先改变接收端窗口，再断言原页面 innerWidth/innerHeight/devicePixelRatio 与真实视频像素都跟随。
+本次未在用户的 RoxyBrowser 配置中执行自动操作；其内核、指纹设置、真实 Windows IME 候选窗、跨机器链路及复杂网站仍需实际使用反馈。不能把临时 Chrome 验证写成 Roxy 已通过。后台及最小化长期运行未作通用保证。
 
-| 接收窗口 CSS 尺寸 | DPR | 实际解码视频像素 |
-| --- | --- | --- |
-| 1200 × 800 | 1 | 1200 × 800 |
-| 800 × 1000 | 1.5 | 1200 × 1500 |
-| 1440 × 900 | 2 | 2880 × 1800 |
+## 构建与产物
 
-全窗口视频容器的左上角为 (0,0)，宽高等于接收窗口，无旧版标题/卡片/输入面板占用空间。恢复原视口时 Chromium 在清除 HiDPI 后的奇数边长可有 1 CSS 像素取整差异，因此恢复断言容许 2 像素；不会继续留在模拟视口尺寸。
+用户旧服务占用原 `target/release/share-my-window.exe`，直接覆盖构建收到 Windows 拒绝访问。因此使用独立 `target/capture-fix/release/share-my-window.exe` 编译 0.2.1；没有终止旧服务。发布脚本从指定 CARGO_TARGET_DIR 复制实际新版，不会把旧占用文件打入包。
 
-## 真实浏览器交互检查
-
-打开链接自动发起连接，不填写名字或点击申请；通道就绪即可输入。测试 DOM 中不存在旧版 #control、#send-text、#text、#name 等控制/文字面板。
-
-用接收端真正的点击事件操作源页面计数按钮，点击视频里的输入框直接键入英文。向接收浏览器发送原生 composition 事件，先组合 ni，再选择「你好」，最后源页面恰好得到一次「你好」，不是重复提交。另验证 Ctrl+A、Backspace、多行 Enter、富文本 contenteditable、失焦后继续输入、Unicode/emoji 粘贴与源选区复制事件。
-
-源页面的原有 document 状态和测试 Cookie 保持，未刷新或重新登录。结束时清理视频和页面指标覆盖，生产 PageController 未调用 Page.bringToFront、Page.navigate、Page.reload 或 Browser.setWindowBounds。
-
-## 必须区分的证据
-
-此轮浏览器测试使用 **真实 getDisplayMedia 标签页画面**，不是旧版 canvas.captureStream。完整链路包含真实 Rust 服务、WebRTC、接收端 DOM/Input Events 和生产 PageController。测试使用浏览器自带的按标题选取测试标签页参数，不采集其他窗口，也不访问日常账号。
-
-测试并未安装真实生产扩展，chrome.tabCapture/offscreen API 接入由独立 mock 验证；因此不能把本结果等同于 RoxyBrowser 的完整扩展链路。中文事件由 Chrome 的原生输入事件路径产生，但尚未操作真实 Windows 输入法候选窗 UI。复制/粘贴验证使用页面 ClipboardEvent，未读取用户系统剪贴板。
-
-## 仍需按环境实测
-
-RoxyBrowser 的实际内核、扩展捕获尺寸更新与中文输入法候选窗；两台独立电脑的连接；Windows 前台焦点与真实鼠标是否始终不受网站行为影响；遮挡/最小化/多显示器；复杂跨进程 iframe 与特定网站编辑器。
-
-新标签页不会自动接管，远端文件上传、音频和浏览器原生菜单仍未实现。鼠标三键与拖动消息的映射有单元测试，普通页面点击已有真实链路验证；具体网站拖放组件与原生菜单不得据此宣称全部通过。
+升级时关闭旧控制台，将上述新版复制到原路径后启动，再加载 0.2.1 扩展并生成新链接。HTTP、端口 18787、防火墙规则以及无审批/无文字面板的体验不变。
 
 ## 复现与记录
 
-运行 `node scripts/verify.mjs --browser --lan-http`。日志在 `.local/verify-ux-v2-final.log`；结构化结果在 `.local/ux-v2-loopback.json` 与 `.local/ux-v2-lan-http.json`，截图为 `.local/receiver-ux-v2.png`。临时浏览器配置在退出时删除。
+`node scripts/verify.mjs --browser --tab-capture`；真实 LAN 扩展链路：`node scripts/extension-smoke.mjs --lan-http`。可用 SWM_TEST_BINARY 指向待验证 EXE；测试总是用随机端口。
 
-开发截图是接收页面显示的真实原标签页，只有网页内容填满窗口；自动隐藏的顶栏不占布局空间。包内的文档记录结果，不包含测试 Cookie、真实账号、浏览器配置或运行令牌。
+日志与截图在忽略目录：`.local/verify-capture-final.log`、`.local/capture-baseline.json`、`.local/capture-headless.json`、`.local/capture-headless-lan.json`、`.local/capture-fixed-headless-lan.png`、`.local/release-capture-regression.log`。产物不包含运行令牌、浏览器配置或测试密钥。

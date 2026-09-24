@@ -2,9 +2,19 @@
 
 ## 更新已有安装
 
-关闭当前旧服务控制台，再运行项目 `target\release\share-my-window.exe`。确认控制台显示 **Share My Window 0.2.0**。在 `chrome://extensions` 重新加载项目的 `extension`，确认扩展版本也是 0.2.0，然后创建新分享链接。0.1 接收页与 0.2 输入协议不兼容；新扩展会明确提示旧服务版本。
+先按下方步骤关闭旧服务、替换为新版，再运行项目 `target\release\share-my-window.exe`。确认控制台显示 **Share My Window 0.2.1**。在 `chrome://extensions` 重新加载项目的 `extension`，确认扩展版本也是 0.2.1，然后创建新分享链接。0.1 接收页与 0.2 输入协议不兼容；新扩展会明确提示旧服务版本。
 
-编译后磁盘上的 EXE 已更新，不代表仍在运行的旧进程自动变成新版。旧链接不能跨服务重启继续使用。服务随机生成连接令牌时，重启后要把新控制台令牌填入扩展。
+磁盘上生成了新版 EXE，不代表仍在运行的旧进程或原路径文件已自动更新。旧链接不能跨服务重启继续使用。服务随机生成连接令牌时，重启后要把新控制台令牌填入扩展。
+
+本次更新时旧服务仍占用 `target\release\share-my-window.exe`，因此新版 0.2.1 编译在 `target\capture-fix\release\share-my-window.exe`，未中断旧进程。先关闭旧服务控制台，再从项目根目录执行：
+
+```powershell
+Copy-Item .\target\capture-fix\release\share-my-window.exe .\target\release\share-my-window.exe -Force
+$env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787"
+.\target\release\share-my-window.exe
+```
+
+然后重新加载 `extension`（版本 0.2.1），创建新链接。同路径替换可继续使用原有防火墙规则。
 
 ## 默认局域网启动
 
@@ -79,7 +89,7 @@ $env:SWM_TLS_KEY = "C:\certs\private-key.pem"
 
 HTTP 401 通常是重启后扩展仍使用旧连接令牌；403 通常是服务地址与公开地址不一致。`localhost`、`127.0.0.1` 和真实 LAN IP 不混用。
 
-分辨率没有变化：观察浮动条实际视频像素，确认两端已更新；Roxy 特定内核的 Emulation 或 tabCapture 行为需要单独检查。停止共享应恢复原视口。纯视频比例不同的过渡期间保持比例，不裁切内容。
+分辨率颠倒或内部黑边：先确认扩展版本为 0.2.1（仅刷新接收网页不会更新捕获代码）。新版在尺寸变化时重建采集轨道而不是拉伸旧画面；鼠标悬停尺寸数字可看页面、采集、解码三层尺寸。Roxy 特定内核仍需实测。Chrome 调试提示条会占据源标签页顶部空间；停止后返回源页面恢复原生布局，不由软件强制激活窗口。
 
 输入法候选窗/特殊编辑器异常：先用 `/test-page` 验证普通输入、多行和富文本，并记录浏览器内核版本、输入法与缩放。跨进程 iframe、复杂网站编辑器和 Windows 候选窗位置不等同于普通输入框。
 
@@ -89,7 +99,8 @@ HTTP 401 通常是重启后扩展仍使用旧连接令牌；403 通常是服务�
 
 ```powershell
 node scripts/verify.mjs
-node scripts/verify.mjs --browser --lan-http
+node scripts/verify.mjs --browser --lan-http --tab-capture
+node scripts/extension-smoke.mjs --lan-http
 node scripts/package.mjs
 ```
 
@@ -100,3 +111,7 @@ node scripts/package.mjs
 Release 网络回归可设置 `SWM_TEST_BINARY` 与 `SWM_TEST_SERVER` 为 `target/release/share-my-window.exe` 后运行 `node --test tests/network.test.mjs tests/server.test.mjs`。默认随机端口，不与现有 18787 服务冲突。TLS 测试临时生成证书，不安装到系统。
 
 发布包包含 EXE、扩展、文档、防火墙脚本和 SHA256 清单；同名产物不覆盖。服务仍运行旧进程时，更新完成后需要自行重启才会读取新程序与内嵌页面。
+
+真实扩展回归结果见 `.local/capture-headless.json`、`.local/capture-headless-lan.json`；旧版本失败证据见 `.local/capture-baseline.json`。测试通过四角像素检查避免仅分辨率数字正确而实际内容被裁切。
+
+构建旧 EXE 被占用时可设置 `$env:CARGO_TARGET_DIR = "target/capture-fix"`，打包脚本会从同一构建目录取 EXE，不会误打包仍在运行的旧二进制。

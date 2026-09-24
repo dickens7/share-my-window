@@ -21,7 +21,7 @@ IDLE -> CAPTURING -> WAITING -> CONNECTING -> CONNECTED -> ENDED。
 
 接收端 ResizeObserver 观察整个窗口内容区，DPR 变化也会重新协商。通过控制通道发送 CSS width/height 与 DPR；PageController 使用 Emulation.setDeviceMetricsOverride 更新原页面布局及物理渲染尺度。不会调用 Browser.setWindowBounds、Page.bringToFront、SendInput，也不重新加载原页面。
 
-offscreen 配合调整捕获轨道理想尺寸；sender 使用 detail 内容提示、maintain-resolution、scaleResolutionDownBy=1 与最高 60fps 提示。帧率/编码结果最终受浏览器、页面变化和网络影响，并非保证恒定 60fps。原页面视口结束时通过 clearDeviceMetricsOverride 恢复。
+0.2.1 的 offscreen 在实际尺寸变化时结束旧捕获轨道，由 worker 获取原 tabId 的新 streamId，以 minWidth=maxWidth、minHeight=maxHeight 的明确物理尺寸重新 getUserMedia，再通过 sender.replaceTrack 保留现有 PeerConnection/DataChannel。相同尺寸不重建，操作串行并处理结束/取消；不刷新页面、不重新登录。旧版理想尺寸 applyConstraints 路径在真实 tabCapture 中会报告正确 settings 却输出宽高颠倒的帧，因此不再采用。sender 使用 detail 内容提示、maintain-resolution、scaleResolutionDownBy=1 与最高 60fps 提示。帧率/编码结果最终受浏览器、页面变化和网络影响，并非保证恒定 60fps。原页面视口结束时通过 clearDeviceMetricsOverride 恢复。
 
 视频使用 object-fit:contain。在捕获变化尚未到达时保持比例且不裁切，坐标按实际视频矩形换算；完成同步后画面比例与接收窗口一致。很大的画布保持 CSS 几何不变，但设备缩放最多按 8K 单边/32M 像素渲染面限制。实际采集分辨率回传并显示在浮动条。
 
@@ -41,7 +41,7 @@ keydown/keyup 传递页面按键与 modifiers；普通 beforeinput/input 传递�
 
 ## 兼容性与证据
 
-浏览器 smoke 已用真实 getDisplayMedia 标签页采集，而非测试 canvas.captureStream，贯穿真实 Rust、WebRTC、接收端 DOM 事件和生产 PageController。生产 worker/offscreen 的 tabCapture/Chrome API 生命周期另用模拟测试。真实 chrome.tabCapture、RoxyBrowser、两台机器网络以及 Windows 原生输入法候选窗/前台焦点需要分别验收。
+保留 getDisplayMedia 输入回归，同时新增真实 MV3 扩展的 chrome.tabCapture -> offscreen -> WebRTC 回归。测试接收视频的四角颜色与点击、横竖/DPR切换、直接输入和结束恢复；旧版本在同一回归中稳定失败。自动化只修改临时副本 manifest 的测试主机授权和生成的扩展标识，生产 JavaScript 不打补丁。RoxyBrowser、两台机器网络以及 Windows 原生输入法候选窗/前台焦点仍需分别验收。
 
 ## 接口依据
 
