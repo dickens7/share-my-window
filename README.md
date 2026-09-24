@@ -1,60 +1,78 @@
 # Share My Window
 
-把**已经打开、保持登录状态的浏览器页面**直接分享给另一台电脑使用。当前版本：**0.2.1**。
+**把已经打开、保持登录状态的浏览器标签页，直接分享给另一台电脑使用。**
 
-## 使用方式
+[English](README.en.md) · [下载 Windows 版](https://github.com/smartwang/share-my-window/releases/latest) · [运行手册](docs/RUNBOOK.md) · [MIT 许可证](LICENSE)
 
-分享者打开扩展，点击「开始分享」，把链接发出去；接收者打开链接就能操作。没有申请观看、批准、授予控制或接管开关，也没有独立的文字输入面板。点击画面中的输入位置即可打字、使用中文输入法和粘贴文本。
+分享者点击「开始分享」，把链接发出去；接收者打开链接，直接点击、输入和操作。不是整台桌面的远程控制，也不需要在接收端重新登录网站。
 
-接收画面占满浏览器可用窗口。调整窗口大小后，原页面的 CSS 视口、DPR 和视频捕获尺寸自动同步，不是把固定分辨率的视频拉大。顶部只保留自动隐藏的连接状态、全屏和断开按钮；鼠标移到顶部即可显示。浏览器级全屏使用该按钮或 F11。
+## 体验
 
-0.2.1 修复了真实 tabCapture 流宽高颠倒及内部黑边：尺寸变化时以明确宽高重新创建捕获轨道，保持现有连接、原页面和直接输入。验证包含实际接收像素与四角点击，不再仅用 getDisplayMedia 代替扩展链路。
+- **打开链接就能操作**：没有申请观看、批准控制或接管开关。
+- **直接在画面中输入**：英文、中文组合输入、Enter、快捷键和纯文本复制粘贴；没有独立的文字提交框。
+- **画面跟随接收窗口**：横屏、竖屏和高 DPI 的页面布局与视频尺寸自动同步，不靠拉伸或裁切填满。
+- **保留原标签页**：使用现有页面和会话，正常页面跳转继续共享；结束时恢复页面视口。
+- **局域网开箱即用**：Rust 单一 EXE + 分享端扩展；接收端只需浏览器。默认 HTTP，TLS 可选。
 
-旧服务仍在运行时，本次新版放在 `target\capture-fix\release`；关闭旧服务后复制到原 `target\release` 再启动，具体命令见 [升级步骤](docs/RUNBOOK.md#更新已有安装)。
+![真实扩展测试中的共享画面](docs/assets/capture-demo.png)
 
-## 启动
+*截图来自项目自带测试页，不含真实账号；四角色块用于验证画面完整和坐标正确。*
+
+## 快速开始（Windows）
+
+从 [Releases](https://github.com/smartwang/share-my-window/releases/latest) 下载并解压 Windows ZIP，运行：
 
 ```powershell
-cd C:\Users\longyuan\workspace\share-my-window
-$env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787" # 换成实际局域网 IP
+.\share-my-window.exe
+```
+
+服务默认监听 **0.0.0.0:18787**，控制台显示实际访问地址与连接令牌。多网卡或 VPN 环境可以指定可达的局域网地址：
+
+```powershell
+$env:SWM_PUBLIC_ORIGIN = "http://192.168.1.20:18787" # 替换为分享电脑的 IP
+.\share-my-window.exe
+```
+
+在 Chrome 的 `chrome://extensions` 或 Edge 的 `edge://extensions` 打开开发者模式，加载解压目录中的 `extension` 文件夹。在扩展中填写服务地址、连接令牌，然后回到已经打开的目标标签页，点击「开始分享」并复制链接给对方。
+
+接收者打开链接，点击画面里的输入位置就能打字。画面占满浏览器内容区；鼠标移至顶部可显示全屏与断开按钮。不要把监听占位地址 `0.0.0.0` 填成访问地址。
+
+首次部署或更换 EXE 路径时，在**管理员 PowerShell** 中执行一次：
+
+```powershell
+.\scripts\configure-firewall.ps1
+```
+
+该脚本放行指定 EXE 的 TCP 18787，默认来源为本地子网，支持 `-WhatIf` 和 `-Remove`。使用代理浏览器时，将服务的局域网 IP 设置为直连。完整配置见 [运行手册](docs/RUNBOOK.md)。
+
+## 从源码运行
+
+```powershell
+git clone https://github.com/smartwang/share-my-window.git
+cd share-my-window
+cargo build --release --locked
 .\target\release\share-my-window.exe
 ```
 
-默认监听 **0.0.0.0:18787 / HTTP**，不需要证书。多网卡、VPN 或代理机器建议如上明确配置实际地址。发布包根目录运行 `.\share-my-window.exe`。
-
-在 `chrome://extensions` 加载项目的 `extension` 文件夹；初次设置服务地址和终端显示的连接令牌。已有扩展安装请重新加载。服务重启后未固定配置的连接令牌会变化，需要使用新终端显示的值。
-
-首次部署到新电脑/新程序位置，在管理员 PowerShell 运行 `.\scripts\configure-firewall.ps1`。已为项目 `target\release\share-my-window.exe` 配置的 TCP 18787 规则可继续使用。RoxyBrowser 使用代理时，让该服务 IP 直连，并确认 18787 没有被其端口保护拦截。
-
-**从 0.1 升级需要同时重启服务、重新加载扩展，并创建一份新链接。** 接收页面与扩展使用新输入协议；不要混用旧服务/旧扩展。
-
-## 当前交互
-
-支持页面点击、三种鼠标按钮、拖动、滚轮、直接英文输入、中文组合输入、Enter/Tab/方向/删除键、Ctrl+A、撤销/重做，以及纯文本粘贴/复制/剪切事件。切到其他窗口会释放按键，回来直接继续，不要求再打开控制开关。同一标签页导航继续共享；结束分享时恢复原页面的视口尺寸。默认持续到手动结束或连接断开，不再 15 分钟自动结束。
-
-网页内容仍运行在原电脑和原标签页，接收者看见的是它的画面，而不是登录到一个新实例。服务为单一 Rust EXE，包含接收网页；接收者不安装扩展。
-
-## 开发检查
+分享端加载仓库中的 `extension`。不需要 `npm install` 或前端打包。发布与测试以 Windows 为主要平台；本次验证使用 Rust 1.94、Node 24、Chrome 153。
 
 ```powershell
-node scripts/verify.mjs
-node scripts/verify.mjs --browser --lan-http --tab-capture
-node scripts/extension-smoke.mjs --lan-http
-node scripts/package.mjs
+node scripts/verify.mjs                          # Rust / Node / 配置与脚本检查
+node scripts/verify.mjs --browser --tab-capture  # 加入真实浏览器与扩展回归
+node scripts/extension-smoke.mjs --lan-http      # 非 localhost 的 HTTP 扩展链路
+node scripts/package.mjs                        # Windows EXE、扩展和文档 ZIP
 ```
 
-Node 检查不需要 npm install。浏览器测试使用临时独立 Chrome 配置、真实标签页捕获与 WebRTC，不访问日常账号。实际验证范围和分辨率记录见 [TEST_REPORT](docs/TEST_REPORT.md)。
+## 架构与适用范围
 
-## 文档
+原标签页 → MV3 扩展（tabCapture + 页面级输入）→ WebRTC 视频 / DataChannel → 接收网页。Rust 服务负责链接、配对信令和内嵌的接收网页；媒体不经服务端转发。
 
-[本次体验设计](docs/UX_V2.md) · [架构](docs/ARCHITECTURE.md) · [运行手册](docs/RUNBOOK.md) · [协议 v2](docs/PROTOCOL.md) · [实施记录](docs/PLAN.md)
+当前为 **0.2.1 开发原型**：一个原标签页、一个接收者。新标签页、任意 Windows 应用、音频、远端文件上传和原生浏览器菜单尚未支持。完整测试范围见 [测试报告](docs/TEST_REPORT.md)；不要把普通 Chrome 的结果等同于所有 RoxyBrowser 内核、复杂编辑器或原生 Windows 输入法都已验证。
 
-## 当前范围
+页面视口同步会改变原网页布局，但实现不调用系统键鼠注入或移动分享者的操作系统窗口。拿到链接的人可操作这个已登录页面；HTTP 不加密网页与信令，因此应在自己信任的网络和接收者之间使用。
 
-一个原浏览器标签页与一个接收者；新建的其他标签页不会自动接管。文件上传、音频、原生浏览器菜单/设置和任意 Windows 应用不是当前功能。共享视口同步会改变原页面布局，但不调整分享者的 Windows 窗口；网站自身的弹窗行为、复杂 iframe/编辑器、RoxyBrowser 和 Windows 输入法候选窗仍需各自实测。
+## 文档与贡献
 
-HTTP 与可选 HTTPS 均保留。连接中断后当前会话结束，需要新的分享链接。服务和浏览器都应更新到同一版本。
+[架构](docs/ARCHITECTURE.md) · [协议](docs/PROTOCOL.md) · [变更记录](CHANGELOG.md) · [捕获修复说明](docs/CAPTURE_FIX.md) · [贡献指南](CONTRIBUTING.md)
 
-## 原始需求
-
-主要功能为窗口共享，首发 Windows，倾向 Rust 单一二进制。分享者指定现有窗口；接收者像本地使用一样操作；不抢分享者鼠标键盘、不干扰分享者屏幕；主要用于局域网。当前阶段优先实现原浏览器标签页场景。
+欢迎通过 [Issues](https://github.com/smartwang/share-my-window/issues) 反馈问题或提交 Pull Request。源码使用 [MIT](LICENSE) 许可证；Windows 包另附依赖的许可证与声明。

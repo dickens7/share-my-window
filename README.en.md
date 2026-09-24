@@ -1,0 +1,78 @@
+# Share My Window
+
+**Share an already-open, signed-in browser tab with another computer.**
+
+[简体中文](README.md) · [Windows downloads](https://github.com/smartwang/share-my-window/releases/latest) · [MIT license](LICENSE)
+
+Click **Start sharing**, send the link, and the recipient can interact immediately. The website keeps running in your original tab; this is neither whole-desktop remote control nor a new login on the recipient's computer.
+
+## Features
+
+- Open-link control: no viewer application, approval dialogs, or control toggles.
+- In-place typing: normal text, IME composition, editing shortcuts, and plain-text clipboard events without a separate submission panel.
+- Receiver-sized rendering: page layout and captured pixels follow window size and device pixel ratio, including portrait and HiDPI displays.
+- Existing page state: no deliberate reload or profile copying; ordinary in-tab navigation continues sharing.
+- LAN-first deployment: one Rust server executable, a Chromium extension for the host, and an ordinary browser for the receiver. HTTP by default; TLS is optional.
+
+![Real extension capture of the included test page](docs/assets/capture-demo.png)
+
+*The four corner markers are part of the capture regression fixture. No real account is shown.*
+
+## Quick start — Windows
+
+Download the Windows ZIP from [Releases](https://github.com/smartwang/share-my-window/releases/latest), extract it, and run:
+
+```powershell
+.\share-my-window.exe
+```
+
+The default listener is **0.0.0.0:18787**. The console prints the service URL and connection token. On a multi-adapter or VPN machine, choose the LAN address your recipient can reach:
+
+```powershell
+$env:SWM_PUBLIC_ORIGIN = "http://192.168.1.20:18787" # Replace with the host's LAN IP
+.\share-my-window.exe
+```
+
+Open `chrome://extensions` (or `edge://extensions`), enable developer mode, and load the extracted `extension` directory. Set the service URL and console token in the extension. Return to your existing website tab, click **Start sharing**, copy the link, and send it to the recipient.
+
+The recipient opens the link and clicks directly inside the displayed page to type. The video occupies the browser content area; the auto-hiding top toolbar provides fullscreen and disconnect. Do not use `0.0.0.0` as a browsing address.
+
+On initial deployment or after moving the executable, run once from an **administrator PowerShell**:
+
+```powershell
+.\scripts\configure-firewall.ps1
+```
+
+This helper allows TCP 18787 for that executable from the local subnet. `-WhatIf` previews and `-Remove` removes the rule. Proxy browsers should connect directly to the service's LAN IP. Detailed configuration is in the Chinese [runbook](docs/RUNBOOK.md).
+
+## Build and test
+
+```powershell
+git clone https://github.com/smartwang/share-my-window.git
+cd share-my-window
+cargo build --release --locked
+.\target\release\share-my-window.exe
+```
+
+Load `extension` from the repository. No npm install or frontend bundler is required. Windows is the supported development and release target; the recorded validation used Rust 1.94, Node 24, and Chrome 153.
+
+```powershell
+node scripts/verify.mjs
+node scripts/verify.mjs --browser --tab-capture
+node scripts/extension-smoke.mjs --lan-http
+node scripts/package.mjs
+```
+
+## Architecture and current limits
+
+Original tab → MV3 extension (`tabCapture` and page-scoped input) → WebRTC video / DataChannel → receiver webpage. The Rust process provides signaling and the embedded receiver assets, not video relaying.
+
+**0.2.1 is a development prototype:** one existing tab and one recipient. New tabs, arbitrary Windows applications, audio, remote file upload, and native browser menus are not supported. Browser-specific behavior, complex editors, native Windows IME UI, and multi-machine deployments require their own validation; see the [test report](docs/TEST_REPORT.md).
+
+Viewport synchronization changes the original page's layout without moving the host OS window or injecting global mouse/keyboard events. Anyone with the sharing link can operate that signed-in page. HTTP does not encrypt the webpage or signaling; use a trusted network and recipient, or configure optional TLS.
+
+## Contributing and license
+
+[Issues](https://github.com/smartwang/share-my-window/issues) and pull requests are welcome. See [CONTRIBUTING](CONTRIBUTING.md), [CHANGELOG](CHANGELOG.md), and the [architecture](docs/ARCHITECTURE.md).
+
+Licensed under [MIT](LICENSE). Windows bundles also include notices and license texts for their Rust dependencies.

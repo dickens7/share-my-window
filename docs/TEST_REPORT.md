@@ -1,6 +1,6 @@
 # 0.2.1 捕获尺寸修复：实测记录
 
-日期：2026-09-24。Windows DESKTOP-4L9V2ID；Rust/Cargo 1.94.0、Node 24.14.0、Chrome 153.0.8010.50。
+日期：2026-09-24。Windows 开发测试环境；Rust/Cargo 1.94.0、Node 24.14.0、Chrome 153.0.8010.50。
 
 ## 原问题与复现
 

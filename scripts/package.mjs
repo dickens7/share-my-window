@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join, relative } from 'node:path';
+import { writeThirdPartyNotices } from './third-party-notices.mjs';
 process.chdir(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 if (process.platform !== 'win32') throw new Error('This packaging script targets Windows. Build cargo release directly on other platforms.');
 function run(command, args, capture = false) {
@@ -24,11 +25,15 @@ mkdirSync(output, { recursive: true });
 cpSync(join(buildRoot, 'release', 'share-my-window.exe'), join(output, 'share-my-window.exe'));
 cpSync('extension', join(output, 'extension'), { recursive: true });
 cpSync('docs', join(output, 'docs'), { recursive: true });
-cpSync('README.md', join(output, 'README.md'));
+for (const file of ['README.md', 'README.en.md', 'LICENSE', 'CONTRIBUTING.md', 'CHANGELOG.md']) cpSync(file, join(output, file));
+const noticeCount = writeThirdPartyNotices(join(output, 'THIRD_PARTY_NOTICES.md'));
+console.log(`Included license texts for ${noticeCount} locked native-target crates.`);
 mkdirSync(join(output, 'scripts'));
 cpSync('scripts/configure-firewall.ps1', join(output, 'scripts/configure-firewall.ps1'));
 writeFileSync(join(output, 'START-HERE.txt'), [
-  'Share My Window 0.2 - open a link, control the original tab, type directly.',
+  `Share My Window ${version} - open a link, control the original tab, type directly.`,
+  'Source and updates: https://github.com/smartwang/share-my-window',
+  'Project license: MIT (LICENSE). Dependency licenses: THIRD_PARTY_NOTICES.md.',
   'Run share-my-window.exe directly. LAN HTTP is the default; certificates are optional.',
   'Default listener: 0.0.0.0:18787 (all IPv4 interfaces). Access it using the actual LAN IP/name, not 0.0.0.0.',
   'The public address is inferred from the system route. On multi-adapter/VPN machines, set SWM_PUBLIC_ORIGIN=http://your-LAN-IP:18787 if needed.',

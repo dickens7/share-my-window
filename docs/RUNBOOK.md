@@ -2,25 +2,25 @@
 
 ## 更新已有安装
 
-先按下方步骤关闭旧服务、替换为新版，再运行项目 `target\release\share-my-window.exe`。确认控制台显示 **Share My Window 0.2.1**。在 `chrome://extensions` 重新加载项目的 `extension`，确认扩展版本也是 0.2.1，然后创建新分享链接。0.1 接收页与 0.2 输入协议不兼容；新扩展会明确提示旧服务版本。
+从 GitHub Releases 下载新的 Windows ZIP，关闭旧服务控制台，再运行新目录中的 `share-my-window.exe`。源码构建使用 `target\release\share-my-window.exe`。确认控制台与扩展管理页显示同一个版本，重新加载扩展并创建新分享链接。
 
-磁盘上生成了新版 EXE，不代表仍在运行的旧进程或原路径文件已自动更新。旧链接不能跨服务重启继续使用。服务随机生成连接令牌时，重启后要把新控制台令牌填入扩展。
+仅替换磁盘文件不会更新仍在运行的进程。服务随机生成连接令牌时，重启后使用新控制台显示的值。更换 EXE 完整路径后，需要在新目录运行防火墙配置脚本；同路径更新可沿用原规则。
 
-本次更新时旧服务仍占用 `target\release\share-my-window.exe`，因此新版 0.2.1 编译在 `target\capture-fix\release\share-my-window.exe`，未中断旧进程。先关闭旧服务控制台，再从项目根目录执行：
+Windows 会锁住正在运行的 EXE。开发时可以先关闭旧进程，或在独立输出目录构建，待方便时再替换：
 
 ```powershell
-Copy-Item .\target\capture-fix\release\share-my-window.exe .\target\release\share-my-window.exe -Force
-$env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787"
-.\target\release\share-my-window.exe
+$env:CARGO_TARGET_DIR = "target\staging"
+cargo build --release --locked
+# 关闭旧服务后，再将 target\staging\release\share-my-window.exe 复制到实际部署目录。
 ```
 
-然后重新加载 `extension`（版本 0.2.1），创建新链接。同路径替换可继续使用原有防火墙规则。
+0.1 接收页与 0.2 输入协议不兼容，不要混用；0.2.1 修复了实际扩展采集宽高颠倒的问题。当前运行版本可通过 `/health` 查询。
 
 ## 默认局域网启动
 
 ```powershell
-cd C:\Users\longyuan\workspace\share-my-window
-$env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787" # 替换为本机实际 LAN IP
+cd C:\src\share-my-window
+$env:SWM_PUBLIC_ORIGIN = "http://192.168.1.20:18787" # 替换为本机实际 LAN IP
 .\target\release\share-my-window.exe
 ```
 
@@ -32,7 +32,7 @@ $env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787" # 替换为本机实际 LAN 
 
 ```powershell
 Remove-Item Env:SWM_TLS_CERT, Env:SWM_TLS_KEY -ErrorAction SilentlyContinue
-$env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787"
+$env:SWM_PUBLIC_ORIGIN = "http://192.168.1.20:18787"
 .\target\release\share-my-window.exe
 ```
 
