@@ -62,11 +62,12 @@ export class PageController {
     if (!force && this.resize && ['width', 'height', 'dpr'].every(k => this.resize[k] === input[k])) return;
     const metrics = deviceMetrics(input);
     await this.send('Emulation.setDeviceMetricsOverride', metrics);
-    this.resize = { width: input.width, height: input.height, dpr: input.dpr };
+    this.metricsOverridden = true;
     this.viewport = { width: metrics.width, height: metrics.height };
     this.metricsAt = performance.now();
     await this.emit({ type: 'viewport', width: metrics.width, height: metrics.height, dpr: metrics.deviceScaleFactor,
       pixelWidth: Math.round(metrics.width * metrics.deviceScaleFactor), pixelHeight: Math.round(metrics.height * metrics.deviceScaleFactor) });
+    this.resize = { width: input.width, height: input.height, dpr: input.dpr };
   }
   async dispatch(input) {
     if (this.closed || !this.alive()) return;
@@ -126,7 +127,7 @@ export class PageController {
   async close() {
     if (this.closed) return;
     this.closed = true; await this.release();
-    if (this.resize) await this.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
+    if (this.resize || this.metricsOverridden) await this.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
     await this.send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
     await this.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
   }

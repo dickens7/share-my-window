@@ -42,7 +42,7 @@ async function start(message) {
     await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['USER_MEDIA', 'WEB_RTC'], justification: 'Share the original tab without stealing desktop focus.' });
     alive(s);
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: s.tabId });
-    await engine(s, 'capture', { streamId }); alive(s);
+    await engine(s, 'capture', { streamId, width: tab.width, height: tab.height }); alive(s);
     await chrome.storage.session.set({ activeTabId: s.tabId });
     await chrome.debugger.attach({ tabId: s.tabId }, '1.3'); s.attached = true; alive(s);
     s.page = new PageController((method, params) => cdp(s, method, params), async payload => {
@@ -114,6 +114,7 @@ async function handle(message, sender) {
     if (message.command === 'heartbeat') return { alive: current?.id === message.sessionId };
     const s = current; if (!s || s.id !== message.sessionId) return null;
     switch (message.command) {
+      case 'capture-id': return chrome.tabCapture.getMediaStreamId({ targetTabId: s.tabId });
       case 'input': enqueue(message.raw); break;
       case 'pending': s.status = 'connecting'; break;
       case 'approved':

@@ -21,6 +21,7 @@ for (const folder of ['extension', 'web', 'scripts']) {
 }
 run(process.execPath, ['--test', ...readdirSync('tests').filter(name => name.endsWith('.test.mjs')).map(name => 'tests/' + name)]);
 if (process.argv.includes('--browser')) run(process.execPath, ['scripts/browser-smoke.mjs']);
+if (process.argv.includes('--tab-capture')) run(process.execPath, ['scripts/extension-smoke.mjs']);
 if (process.argv.includes('--lan-http')) run(process.execPath, ['scripts/browser-smoke.mjs', '--lan-http']);
 run('git', ['diff', '--check']);
 console.log('\nAll requested checks passed. Manual Windows/tabCapture/LAN acceptance is a separate gate.');

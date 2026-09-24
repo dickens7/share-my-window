@@ -1,3 +1,5 @@
+import { captureConstraints, stopCapture } from './capture.js';
+
 let active = null;
 const workerUrl = chrome.runtime.getURL('worker.js');
 async function notify(s, command, extra = {}) {
@@ -16,7 +18,7 @@ function end(s, reason, report = true) {
   if (!s || s.ended) return;
   s.ended = true;
   if (active === s) active = null;
-  for (const track of s.media?.getTracks() || []) track.stop();
+  stopCapture(s.media);
   clearInterval(s.ping); clearInterval(s.watchdog); clearTimeout(s.expiry); clearTimeout(s.negotiationTimer);
   s.channel?.close(); s.pc?.close();
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
@@ -29,10 +31,11 @@ async function capture(message) {
     pendingIce: [], signalChain: Promise.resolve(), inflight: 0, rateStart: performance.now(), rateCount: 0 };
   active = s;
   try {
-    const media = await navigator.mediaDevices.getUserMedia({ audio: false,
-      video: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: message.streamId, maxFrameRate: 60, maxWidth: 8192, maxHeight: 8192 } } });
+    const width = Math.max(16, Math.min(8192, Math.round(message.width || 1280)));
+    const height = Math.max(16, Math.min(8192, Math.round(message.height || 720)));
+    const media = await navigator.mediaDevices.getUserMedia(captureConstraints(message.streamId, width, height));
     if (active !== s) { media.getTracks().forEach(track => track.stop()); throw new Error('共享已取消。'); }
-    s.media = media;
+    s.media = media; s.captureSize = { width, height };
     for (const track of media.getVideoTracks()) {
       track.contentHint = 'detail';
       track.onended = () => end(s, '标签页捕获已停止。');
@@ -56,14 +59,33 @@ async function preferDetail(s) {
   } catch { /* Browser-specific encoder hints must not break the connection. */ }
 }
 async function resizeCapture(s, payload) {
-  const track = s.media?.getVideoTracks()[0]; if (!track || s.ended) return;
-  try {
-    await track.applyConstraints({ width: { ideal: payload.pixelWidth }, height: { ideal: payload.pixelHeight },
-      frameRate: { ideal: 60, max: 60 }, resizeMode: 'none' });
-  } catch { /* Still send actual capture settings; do not restart or blur the original tab. */ }
-  await preferDetail(s);
-  const settings = track.getSettings();
-  sendFeedback(s, { ...payload, captureWidth: settings.width, captureHeight: settings.height });
+  // Navigation callbacks can overlap the input queue. Serialize stream replacement.
+  const operation = async () => {
+    if (s.ended || active !== s) return;
+    const width = payload.pixelWidth, height = payload.pixelHeight;
+    const track = s.media?.getVideoTracks()[0];
+    if (track?.readyState !== 'live' || s.captureSize?.width !== width || s.captureSize?.height !== height) {
+      // A tab cannot have two active tabCapture requests. Stop only this source,
+      // not the PeerConnection: the receiver retains the last frame while replacing.
+      stopCapture(s.media);
+      const streamId = await notify(s, 'capture-id');
+      if (s.ended || active !== s) return;
+      const media = await navigator.mediaDevices.getUserMedia(captureConstraints(streamId, width, height));
+      if (s.ended || active !== s) { stopCapture(media); return; }
+      const replacement = media.getVideoTracks()[0];
+      replacement.contentHint = 'detail';
+      replacement.onended = () => end(s, '标签页捕获已停止。');
+      try { if (s.sender) await s.sender.replaceTrack(replacement); }
+      catch (error) { stopCapture(media); throw error; }
+      if (s.ended || active !== s) { stopCapture(media); return; }
+      s.media = media; s.captureSize = { width, height };
+      await preferDetail(s);
+    }
+    const settings = s.media.getVideoTracks()[0].getSettings();
+    sendFeedback(s, { ...payload, captureWidth: settings.width, captureHeight: settings.height });
+  };
+  s.resizeChain = (s.resizeChain || Promise.resolve()).catch(() => {}).then(operation);
+  return s.resizeChain;
 }
 async function startPeer(s) {
   if (s.pc) throw new Error('重复媒体授权。');

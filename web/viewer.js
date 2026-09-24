@@ -30,8 +30,9 @@ function sendSize(force = false) {
   const scale = Math.min(1, 8192 / Math.max(rect.width, rect.height));
   const size = { kind: 'resize', width: Math.max(16, Math.round(rect.width * scale)), height: Math.max(16, Math.round(rect.height * scale)), dpr: Math.max(.5, Math.min(4, devicePixelRatio || 1)) };
   const stamp = JSON.stringify(size);
-  if (!force && context.lastSize === stamp) return;
-  context.lastSize = stamp; sendInput(size);
+  const acknowledged = context.viewport && ['width', 'height', 'dpr'].every(k => Math.abs(context.viewport[k] - size[k]) < .001);
+  if (!force && context.lastSize === stamp && (acknowledged || Date.now() - context.sizeSentAt < 2000)) return;
+  if (sendInput(size)) { context.lastSize = stamp; context.sizeSentAt = Date.now(); }
 }
 function signal(s, message) {
   if (s !== context || s.ended || s.ws?.readyState !== WebSocket.OPEN) throw new Error('连接已断开。');
@@ -141,6 +142,8 @@ function connect(invite) {
 }
 function updateDimensions() {
   $('dimensions').textContent = video.videoWidth ? `${video.videoWidth} × ${video.videoHeight}` : '';
+  const v = context?.viewport;
+  $('dimensions').title = v ? `页面 ${v.width} × ${v.height} · 采集 ${v.captureWidth || '?'} × ${v.captureHeight || '?'} · 视频 ${video.videoWidth} × ${video.videoHeight}` : '';
 }
 $('leave').onclick = () => finish(context, '已断开连接。');
 $('fullscreen').onclick = () => {
