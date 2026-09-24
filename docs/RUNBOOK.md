@@ -2,7 +2,29 @@
 
 本版本为开发原型。先在无真实账号的测试页验收，再决定是否用于可信账号与可信接收者。完整扩展链路、原生 Windows 焦点及双机局域网仍是待人工验收项，参见 TEST_REPORT.md。
 
-## 1. 本机开发启动
+## 1. 默认局域网 HTTP 启动
+
+在项目根目录运行 `.\target\release\share-my-window.exe`；发布包中运行 `.\share-my-window.exe`。不需要证书，也不必设置环境变量。默认监听 `0.0.0.0:18787`，终端显示实际访问地址和房主令牌。
+
+公开地址优先采用 `SWM_PUBLIC_ORIGIN`。未指定时，具体 IP 监听直接推导；通配监听通过系统路由选出的本机 IP 推导。探测只做 UDP connect/local_addr，不发送应用数据，也不依赖远端响应。多个网卡、VPN 或无默认路由时，请自行指定接收者可达的实际地址：
+
+```powershell
+$env:SWM_PUBLIC_ORIGIN = "http://192.168.1.20:18787" # 换成分享电脑的实际局域网 IP
+.\target\release\share-my-window.exe
+```
+
+扩展、接收端和邀请必须使用同一个 origin；不要将 `0.0.0.0`、其他网卡地址或 localhost 混用。先在终端显示地址后加 `/test-page` 验证。
+
+旧终端可能保留上一版配置。回到新默认模式可执行：
+
+```powershell
+Remove-Item Env:SWM_TLS_CERT, Env:SWM_TLS_KEY, Env:SWM_PUBLIC_ORIGIN, Env:SWM_BIND -ErrorAction SilentlyContinue
+.\target\release\share-my-window.exe
+```
+
+这只清理当前 PowerShell 进程中的环境变量，不改系统配置。HTTP 会显示非阻断提示：页面、信令及访问令牌没有传输加密，只用于自己信任的网络。保留账号操作的全部原有授权限制。
+
+### 可选：只在本机开发测试
 
 在 PowerShell 中：
 
@@ -22,7 +44,7 @@ cargo run --locked
 
 ## 2. 完整操作顺序
 
-1. 保持待共享页面已经打开。在该标签页点击扩展图标。填写服务 `http://127.0.0.1:18787` 和房主配置令牌，点击“共享这个原标签页”，批准连接本机服务的主机权限。
+1. 保持待共享页面已经打开。在该标签页点击扩展图标。填写终端显示的实际服务 origin（仅本机测试时为 `http://127.0.0.1:18787`）和房主配置令牌，点击“共享这个原标签页”，批准连接本机服务的主机权限。
 2. 等待邀请出现。复制邀请，在**另一个标签页/窗口**打开；不要用邀请替换被共享原标签页。本机自测可以在同一电脑打开两个窗口，但不能替代双机验收。
 3. 接收者填写显示名并点击“请求接入”。分享者再次打开扩展面板，确认自报显示名对应可信联系人，点击“批准观看”。此时接收者仍不能控制。
 4. 分享者单独点击“授予页面控制”。接收者再勾选“接管页面输入”，点击视频中的页面位置后操作。左键、滚轮、少量编辑键可用；Ctrl/Alt/Meta/F 功能键不转发。
@@ -31,11 +53,13 @@ cargo run --locked
 
 关闭扩展 popup 不会主动结束共享。WAIT 表示等待接入，ASK 表示待批准，VIEW 表示观看，CTRL 表示允许控制。邀请只有一次成功加入机会；一端断开后不自动恢复，应重新创建邀请。默认从房间创建起 15 分钟到期。
 
-## 3. 局域网部署：先准备可信 HTTPS
+## 3. 局域网部署与可选 HTTPS
 
-`127.0.0.1` 始终指各电脑自己，不能发给另一台电脑作为服务地址。局域网必须配置服务端可访问的域名/IP、匹配该名称且被两端浏览器信任的证书，并让扩展与接收页面使用同一个完整 origin。
+`127.0.0.1` 始终指各电脑自己，不能发给另一台电脑作为服务地址。局域网默认支持 HTTP/WS，只需可达的实际 IP/域名和防火墙规则；不要求证书。开启下面的可选 HTTPS 时，证书必须匹配服务名称并被浏览器信任。
 
-示例仅展示项目配置；证书和名称需替换成你自己已经准备并信任的配置：
+### 可选：启用 TLS
+
+示例仅展示可选加密模式；证书和名称需替换成自己已准备并信任的配置：
 
 ```powershell
 $env:SWM_BIND = "0.0.0.0:18787" # 默认值，可省略；也可改为指定网卡 IP/其他端口
@@ -75,7 +99,7 @@ $env:SWM_TLS_KEY = "C:\certs\private-key.pem"
 
 若脚本被执行策略阻止，可仅为本次进程使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\configure-firewall.ps1`；不要修改系统全局执行策略。非管理员会得到明确错误；需要用户通过正常“以管理员身份运行”/UAC 授权，不绕过 Windows 权限。
 
-该规则仅覆盖 HTTPS/WSS 配对服务，不把 WebRTC 视频改为 TCP 18787 中转，也不修改 Chrome 的 UDP 规则。页面能打开但媒体未连接时，仍须单独检查浏览器策略、对等连接与网络隔离；不应通过放开全部 UDP 端口解决。规则存在也不等于已经通过双机联通验收，企业集中策略仍可能阻止连接。
+该规则覆盖 HTTP/WS 或 HTTPS/WSS 配对服务，不把 WebRTC 视频改为 TCP 18787 中转，也不修改 Chrome 的 UDP 规则。页面能打开但媒体未连接时，仍须单独检查浏览器策略、对等连接与网络隔离；不应通过放开全部 UDP 端口解决。规则存在也不等于已经通过双机联通验收，企业集中策略仍可能阻止连接。
 
 官方规则参数参考：[New-NetFirewallRule](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule)；[Windows Firewall 命令行管理](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/configure-with-command-line)。
 
@@ -83,10 +107,10 @@ $env:SWM_TLS_KEY = "C:\certs\private-key.pem"
 
 | 环境变量 | 默认/作用 |
 | --- | --- |
-| SWM_BIND | `0.0.0.0:18787`；可覆盖网卡与端口；非 loopback 必须配置内置 TLS |
-| SWM_PUBLIC_ORIGIN | 通配监听时必填实际 HTTPS IP/域名（含端口）；指定 IP 监听时可推导；不允许 `0.0.0.0` / `[::]` |
+| SWM_BIND | `0.0.0.0:18787`；可覆盖网卡与端口；默认 HTTP，无强制 TLS |
+| SWM_PUBLIC_ORIGIN | 可选的实际 HTTP(S) IP/域名（含端口）；默认由具体监听 IP 或系统路由推导；多网卡/VPN 可显式覆盖；禁止通配地址 |
 | SWM_ADMIN_TOKEN | 未提供则生成并仅在本地终端显示；设置后不打印；32—512 个无空白 ASCII 字符，必须自行选择足够随机的值 |
-| SWM_TLS_CERT / SWM_TLS_KEY | 成对提供 PEM 证书链和私钥文件路径 |
+| SWM_TLS_CERT / SWM_TLS_KEY | 可选；都不提供即 HTTP；启用 TLS 必须成对提供有效 PEM，错误不降级 |
 | SWM_EXTENSION_ID | 可选，限制房主浏览器的扩展 ID；从 chrome://extensions 复制 |
 | SWM_SESSION_SECONDS | 60—3600 秒，默认 900；创建房间即开始计时 |
 
@@ -94,7 +118,9 @@ $env:SWM_TLS_KEY = "C:\certs\private-key.pem"
 
 ## 5. 排障
 
-- **默认启动提示需要 TLS**：默认已改为 `0.0.0.0:18787`。配置成对 PEM 文件和实际 `SWM_PUBLIC_ORIGIN`；只有本机测试才显式使用 loopback HTTP。
+- **仍然提示 Listener requires TLS / 强制 HTTPS**：正在使用旧 EXE 或旧扩展。换用本次新版 EXE，并在 chrome://extensions 重新加载扩展；本版已允许 LAN HTTP。
+- **自动地址为 VPN/虚拟网卡，或无法确定 LAN 地址**：设置 `SWM_PUBLIC_ORIGIN=http://接收者可达的实际IP:18787`，重启后重新创建邀请。
+- **证书配置错误**：仅设置一个 TLS 变量仍会报错；改用 HTTP 时清理当前终端的两个 TLS 变量和旧 HTTPS origin。
 - **旧端口或邀请无法连接**：扩展会保留用户已保存的地址，不会擅自改写；手动更新到实际服务的 `:18787`。监听地址 `0.0.0.0` 不能填入扩展或发给接收者。
 - **防火墙提示 Administrator permission**：使用管理员 PowerShell 执行独立脚本。不要以为普通终端生成了脚本就代表规则已写入。
 
@@ -111,6 +137,7 @@ $env:SWM_TLS_KEY = "C:\certs\private-key.pem"
 ```powershell
 node scripts/verify.mjs
 node scripts/verify.mjs --browser
+node scripts/browser-smoke.mjs --lan-http
 node scripts/package.mjs
 ```
 
@@ -123,10 +150,12 @@ node --test tests/network.test.mjs
 Remove-Item Env:SWM_TEST_BINARY, Env:SWM_TEST_DEFAULT_BIND
 ```
 
+HTTP 回归不配置证书或公开地址，通过系统路由推导的非 loopback IP 验证 HTTP/WS 和审批权限。无可用路由的隔离 CI 环境需具备测试用路由才能运行此项。
+
 TLS 回归使用 Git for Windows 自带的 OpenSSL 或 `SWM_TEST_OPENSSL` 指定的路径，生成临时测试证书，不写入系统信任库。缺少 OpenSSL 时该项会明确跳过，不应据此声称 TLS 已验证。
 
 Node 脚本不依赖 npm 包。普通检查包含 Rust 测试、clippy、格式、JavaScript 语法与 Node 自动化测试（包含高端口/TLS 配置与防火墙脚本预览）。`--browser` 额外在**独立临时配置目录**启动 headless Chrome，检查真实 WebRTC 和页面 CDP，不连接日常浏览器。可通过 `SWM_TEST_BROWSER` 指定测试浏览器可执行文件。
 
-浏览器测试输出在忽略的 `.local/browser-smoke-report.json` 与 `.local/receiver-smoke.png`；脚本结束会停止自己创建的服务/浏览器并删除临时浏览器配置。报告中的 document.hasFocus 不是 Windows GetForegroundWindow 或真实键鼠隔离证据。
+浏览器测试输出在忽略的 `.local/browser-smoke-report.json` 与 `.local/receiver-smoke.png`；脚本结束会停止自己创建的服务/浏览器并删除临时浏览器配置。`--lan-http` 单独运行同套检查，访问非 loopback HTTP 并断言 `isSecureContext=false`，结果另存带 `-lan-http` 后缀的报告/截图。未使用忽略证书、禁用网页安全或将 HTTP 标为安全 origin 的浏览器参数；不代表完整扩展捕获或双机已验收。报告中的 document.hasFocus 不是 Windows GetForegroundWindow 或真实键鼠隔离证据。
 
 打包脚本生成带 Git 短提交号的 `dist` 目录和 ZIP，内含服务 EXE、未打包扩展、文档、构建信息及 SHA256 文件校验清单。静态接收页面嵌入服务 EXE，接收端不必安装扩展。打包脚本不覆盖已存在的同名产物；需要重新打包时先自行保留或删除旧的同名产物。
