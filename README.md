@@ -1,65 +1,55 @@
 # Share My Window
 
-把**已经打开、保持登录状态的浏览器标签页**临时交给可信接收者使用，而不是把账号密码或整台桌面交出去。
+把**已经打开、保持登录状态的浏览器页面**直接分享给另一台电脑使用。当前版本：**0.2.0**。
 
-当前是第一版开发原型：Chrome Manifest V3 扩展 + Rust 配对服务 + 浏览器接收页面。代码、自动化测试和隔离真实 WebRTC 验证已落地；完整扩展捕获、原生 Windows 不抢焦点、最小化及双机局域网仍需人工验收。详细证据与边界见 [测试报告](docs/TEST_REPORT.md)。
+## 使用方式
 
-## 当前实现
+分享者打开扩展，点击「开始分享」，把链接发出去；接收者打开链接就能操作。没有申请观看、批准、授予控制或接管开关，也没有独立的文字输入面板。点击画面中的输入位置即可打字、使用中文输入法和粘贴文本。
 
-分享端选择原标签页，不新建登录实例、不导出 Cookie、不主动刷新页面。接收者通过一次性邀请申请接入；房主先批准观看，再单独授予控制。视频通过 WebRTC 传输，受限输入经 DataChannel 回到分享端，由 `chrome.debugger` 定向发送到原页面。
+接收画面占满浏览器可用窗口。调整窗口大小后，原页面的 CSS 视口、DPR 和视频捕获尺寸自动同步，不是把固定分辨率的视频拉大。顶部只保留自动隐藏的连接状态、全屏和断开按钮；鼠标移到顶部即可显示。浏览器级全屏使用该按钮或 F11。
 
-服务端默认监听 `0.0.0.0:18787`（所有 IPv4 网卡），可通过 `SWM_BIND` 自定义。默认提供 HTTP，TLS 可选。未配置 `SWM_PUBLIC_ORIGIN` 时按系统路由推导本机地址；多网卡/VPN 或无默认路由时可显式指定实际 IP/域名，不能使用 `0.0.0.0` 作为访问地址。具有角色分离令牌、显式批准、邀请单次使用、会话超时、断开清理、Origin/Host 校验、输入白名单、重放检查与撤权后队列失效。接收页面支持左键、滚动、基础编辑键和已提交中文文本。
-
-没有 SendInput、移动本机鼠标、激活浏览器窗口或任意 CDP 透传的兜底。Chrome 的页面级接口仍须实测，源码不调用全局输入不等于所有网页行为都已经证明无干扰。
-
-## 局域网启动（默认模式）
-
-无需证书，直接启动：
-
-```powershell
-.\target\release\share-my-window.exe
-```
-
-使用终端显示的 `http://实际IP:18787` 作为扩展服务地址；先打开该地址的 `/test-page`。多网卡/VPN 下自动地址可能不是接收者可达的网卡，可在启动前设置 `$env:SWM_PUBLIC_ORIGIN = "http://你的局域网IP:18787"`。
-
-如当前终端保留了旧的 TLS 或监听配置，先执行 `Remove-Item Env:SWM_TLS_CERT, Env:SWM_TLS_KEY, Env:SWM_PUBLIC_ORIGIN, Env:SWM_BIND -ErrorAction SilentlyContinue` 回到默认 HTTP 模式。这只清理当前 PowerShell 的环境变量。
-
-源码目录使用上述 EXE 路径；发布包解压后在包根目录执行 `.\share-my-window.exe`。
-
-不设置 `SWM_BIND` 即监听 `0.0.0.0:18787`。在管理员 PowerShell 运行 `.\scripts\configure-firewall.ps1` 放行指定 EXE 的 TCP 18787，默认仅允许本地子网；支持 `-WhatIf` 预览和 `-Remove` 撤销。发布包内也提供此脚本。HTTP 风险提示不阻止启动。需要加密时成对配置 `SWM_TLS_CERT` / `SWM_TLS_KEY` 并使用匹配的 HTTPS origin；TLS 配置不完整或证书无效仍报错，不会静默降级。
-
-## 可选：仅本机 HTTP 测试
+## 启动
 
 ```powershell
 cd C:\Users\longyuan\workspace\share-my-window
-$env:SWM_BIND = "127.0.0.1:18787" # 本机测试显式覆盖 LAN 默认值
-$env:SWM_PUBLIC_ORIGIN = "http://127.0.0.1:18787"
-Remove-Item Env:SWM_TLS_CERT, Env:SWM_TLS_KEY -ErrorAction SilentlyContinue
-cargo run --locked
+$env:SWM_PUBLIC_ORIGIN = "http://172.20.85.3:18787" # 换成实际局域网 IP
+.\target\release\share-my-window.exe
 ```
 
-终端会显示本机服务地址和 `Owner setup token`。打开 `http://127.0.0.1:18787/test-page`，然后在 `chrome://extensions` 中加载项目的 `extension` 文件夹。
+默认监听 **0.0.0.0:18787 / HTTP**，不需要证书。多网卡、VPN 或代理机器建议如上明确配置实际地址。发布包根目录运行 `.\share-my-window.exe`。
 
-在原测试页点击扩展图标，填写服务地址和房主配置令牌，创建邀请；在另一窗口打开邀请并请求接入；房主批准观看、再按需授予控制；接收者勾选“接管页面输入”。**只把邀请链接给接收者，不要给房主配置令牌。**
+在 `chrome://extensions` 加载项目的 `extension` 文件夹；初次设置服务地址和终端显示的连接令牌。已有扩展安装请重新加载。服务重启后未固定配置的连接令牌会变化，需要使用新终端显示的值。
 
-普通检查：`node scripts/verify.mjs`。包含隔离 Chrome 的检查：`node scripts/verify.mjs --browser`。非安全上下文 HTTP 浏览器验证：`node scripts/browser-smoke.mjs --lan-http`。Windows 发布包：`node scripts/package.mjs`。无需 npm install。
+首次部署到新电脑/新程序位置，在管理员 PowerShell 运行 `.\scripts\configure-firewall.ps1`。已为项目 `target\release\share-my-window.exe` 配置的 TCP 18787 规则可继续使用。RoxyBrowser 使用代理时，让该服务 IP 直连，并确认 18787 没有被其端口保护拦截。
+
+**从 0.1 升级需要同时重启服务、重新加载扩展，并创建一份新链接。** 接收页面与扩展使用新输入协议；不要混用旧服务/旧扩展。
+
+## 当前交互
+
+支持页面点击、三种鼠标按钮、拖动、滚轮、直接英文输入、中文组合输入、Enter/Tab/方向/删除键、Ctrl+A、撤销/重做，以及纯文本粘贴/复制/剪切事件。切到其他窗口会释放按键，回来直接继续，不要求再打开控制开关。同一标签页导航继续共享；结束分享时恢复原页面的视口尺寸。默认持续到手动结束或连接断开，不再 15 分钟自动结束。
+
+网页内容仍运行在原电脑和原标签页，接收者看见的是它的画面，而不是登录到一个新实例。服务为单一 Rust EXE，包含接收网页；接收者不安装扩展。
+
+## 开发检查
+
+```powershell
+node scripts/verify.mjs
+node scripts/verify.mjs --browser --lan-http
+node scripts/package.mjs
+```
+
+Node 检查不需要 npm install。浏览器测试使用临时独立 Chrome 配置、真实标签页捕获与 WebRTC，不访问日常账号。实际验证范围和分辨率记录见 [TEST_REPORT](docs/TEST_REPORT.md)。
 
 ## 文档
 
-- [架构与安全边界](docs/ARCHITECTURE.md)：组件、状态机、捕获/输入、网络与非目标。
-- [实施计划](docs/PLAN.md)：阶段完成情况、关键提交及人工验收条件。
-- [运行手册](docs/RUNBOOK.md)：加载扩展、操作流程、局域网 HTTP、可选 TLS、配置与排障。
-- [协议](docs/PROTOCOL.md)：HTTP、WebSocket、DataChannel、权限与输入格式。
-- [测试报告](docs/TEST_REPORT.md)：哪些已经验证，哪些仍需实测。
+[本次体验设计](docs/UX_V2.md) · [架构](docs/ARCHITECTURE.md) · [运行手册](docs/RUNBOOK.md) · [协议 v2](docs/PROTOCOL.md) · [实施记录](docs/PLAN.md)
 
-## 首版边界
+## 当前范围
 
-只针对一个 Chrome HTTP(S) 标签页和一个接收者；不提供任意 Windows 窗口、音频、文件传输、剪贴板同步、多接收者、自动恢复或网站子账号权限隔离。跨站跳转尝试拦截并结束共享；同站敏感功能仍可能被操作。新窗口、文件选择和其他原生界面的兼容性与焦点行为必须单独验证。
+一个原浏览器标签页与一个接收者；新建的其他标签页不会自动接管。文件上传、音频、原生浏览器菜单/设置和任意 Windows 应用不是当前功能。共享视口同步会改变原页面布局，但不调整分享者的 Windows 窗口；网站自身的弹窗行为、复杂 iframe/编辑器、RoxyBrowser 和 Windows 输入法候选窗仍需各自实测。
 
-配对服务受信任，第一版没有公共 STUN/TURN；网络隔离可能导致无法直连。所有捕获/调试提示保留。请从无真实账号的测试页开始，不要把这个原型当成可向不可信人开放的安全沙箱。
+HTTP 与可选 HTTPS 均保留。连接中断后当前会话结束，需要新的分享链接。服务和浏览器都应更新到同一版本。
 
-## 原始需求（保留）
+## 原始需求
 
-主要功能：窗口共享。首发支持 Windows，技术上倾向 Rust 单一二进制客户端。分享者指定窗口；接收者像使用本机窗口一样操作；不抢分享者鼠标键盘、不干扰分享者屏幕；主要用于局域网。
-
-本阶段将范围收敛为原浏览器标签页共享。Rust 服务仍是内嵌接收页面的单一 EXE，但分享端需要额外加载浏览器扩展，局域网可直接使用 HTTP，TLS 按需配置；不是“只有一个 EXE、无需其他部署步骤”。
+主要功能为窗口共享，首发 Windows，倾向 Rust 单一二进制。分享者指定现有窗口；接收者像本地使用一样操作；不抢分享者鼠标键盘、不干扰分享者屏幕；主要用于局域网。当前阶段优先实现原浏览器标签页场景。

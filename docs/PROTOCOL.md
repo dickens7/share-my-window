@@ -1,29 +1,35 @@
-# 协议 v1
+# 输入协议 v2（应用 0.2）
 
-## HTTP 与信令
+## HTTP / 信令
 
-- `GET /health`：健康检查。
-- `POST /api/rooms`：`Authorization: Bearer <owner-setup-token>`。返回 room、hostToken、viewerToken、expiresAt（Unix 毫秒）、publicOrigin。
-- `DELETE /api/rooms/{room}`：仅接受该房间 hostToken，立即撤销两端。
-- `GET /ws`：连接后 5 秒内发送 `{type:"join",room,role:"host"|"viewer",token,name}`。令牌不得出现在 URL 或日志。
-- 服务器消息：joined、pending（name 仅为访客自报显示名，不代表身份认证）、approved、signal、pong、closed、error。
-- 访客加入后向房主发送 pending；房主发送 `{type:"approve"}` 或 `{type:"reject"}`。只有批准后才转发 signal。
-- 信令：`{type:"signal",kind:"offer"|"answer"|"ice",value:...}`。房主只发 offer、访客只发 answer，两端可发 ICE。
-- 两端每 20 秒发送 `{type:"ping"}`；停止发送 `{type:"end"}`。断开或出错后不自动恢复。
-- 角色令牌均为 OS 随机生成的 32 字节十六进制字符串。访客邀请只允许一次成功加入。默认会话寿命 900 秒，可配置 60—3600 秒；开始计时点是房间创建，并非批准时间。
-- 浏览器 Origin 必须为服务配置的公开 origin（访客）或 Chrome extension origin（房主）；可通过 SWM_EXTENSION_ID 进一步固定扩展 ID。无 Origin 的本地/native 测试客户端仍须令牌鉴权。HTTP Host 必须匹配公开 origin，防止随意代理和 DNS rebinding。
+GET /health 返回 ok 与实际编译版本。POST /api/rooms 使用配置令牌，返回 room、hostToken、viewerToken、publicOrigin、expiresAt、inputProtocol=2。expiresAt=0 表示默认不限时；正数为到期 Unix 毫秒。DELETE /api/rooms/{room} 使用该房间 hostToken 结束连接。
 
-## WebRTC DataChannel（后续扩展与接收端实现）
+WebSocket /ws 首条发送 {type:"join",room,role:"host"|"viewer",token,name}。接收端 name 为空，自动发起连接，无填写表单。分享端收到 pending 后由 offscreen 自动发送 approve；approved 触发媒体连接与输入准备，不需要任何人工操作。保留旧信令消息名便于与服务职责解耦，不代表保留旧审批界面。
 
-媒体和输入只走批准后的 PeerConnection。房主创建名为 `control` 的有序 DataChannel。服务端不接收原始输入。
+signal 的 kind 为 offer/answer/ice。两端每 20 秒 ping，退出发 end。一个房间对应原标签页与一个接收者；本版本连接断开后结束，不自动重新加入。邀请片段在页面读取后从地址栏移除。
 
-房主状态消息：`{type:"gate",enabled:boolean,generation:number}`。接收者默认 disabled；仅 enabled 时生成输入。
+## DataChannel
 
-输入公共字段：`{v:1,generation,seq,kind,...}`。seq 是当前页面递增正整数；generation 必须匹配房主当前授权代。撤销后旧代全部失效。输入验证器拒绝未知字段、未知指令、非法数值、过大文本和重放。
+分享端创建名为 control 的 ordered DataChannel。ready 消息仍使用 {type:"gate",enabled:true,generation}，仅表示内部连接状态。接收端拿到它自动协商尺寸和启用输入，无用户开关。
 
-- pointer：phase=move/down/up，x/y 为视频内容中的 0—1 坐标，buttons=0/1，clicks=1/2。
-- wheel：x/y 为归一化坐标，dx/dy 为有限且有界的 CSS 像素增量。
-- key：phase=down/up，key 为少量编辑/方向键，shift 为布尔值；不接受 Ctrl/Alt/Meta 或任意 CDP 字段。
-- text：text 为最多 1024 字符的已提交文本。中文输入法在接收端文本框完成后插入原页面。
+输入公共字段：{v:2,generation,seq,kind,...}。seq 递增；generation 防止上一个连接的输入在新连接执行。未知协议数据被忽略，不弹出授权确认。
 
-所有输入由分享端再次校验。UI 禁用、信令批准和 DataChannel 建立都不能代替分享端的权限检查。撤销只能拒绝未发送的输入，不能撤销网站已处理的操作；已提交到浏览器的在途命令也不可回滚。
+| kind | 额外字段 | 行为 |
+| --- | --- | --- |
+| pointer | phase=move/down/up, x,y, button=0/1/2, buttons=0..7, clicks=0..3, modifiers | 页面鼠标；x/y 按实际视频内容归一化 |
+| wheel | x,y,dx,dy,modifiers | CSS 像素滚轮增量 |
+| key | phase, key, code, keyCode, modifiers, repeat, location | 保留正常按键和 Ctrl/Alt/Meta/Shift 组合 |
+| text | text | Input.insertText；普通字符、粘贴和 IME 最终提交 |
+| composition | text,start,end | Input.imeSetComposition 组合输入预览/取消 |
+| resize | width,height,dpr | 接收窗口 CSS 大小和设备像素比 |
+| release | 无 | 释放当前连接持有的按键、鼠标和组合输入 |
+| cut | 无 | 删除原页面已有选区；文本已由本机剪贴板事件处理 |
+| dialog | accept,text | 回答原页面 JavaScript 对话框 |
+
+modifiers 为 CDP 位字段：Alt=1、Ctrl=2、Meta=4、Shift=8。输入帧最多 131072 UTF-8 字节，文本单帧最多 16384 UTF-16 单位；接收端普通粘贴会分成不拆开 Unicode 字符的 2048 单位片段，不静默截断长文本。
+
+尺寸上限为 8192 CSS 单边、DPR 0.5—4；设备指标保留 CSS 几何，最大物理渲染面按 8K 单边/32M 像素折算。它们是浏览器资源边界，不是可见的质量选项。
+
+分享端反馈：viewport（CSS/DPR/期望物理尺寸及真实捕获尺寸），surface（光标、编辑焦点、选区与光标位置），notice（短暂操作提示），dialog（网站的弹框内容）。selected text 最多 65536 字符；没有系统剪贴板后台同步。
+
+0.1 的 v1 输入格式不兼容。升级必须同时重启服务、加载新扩展、刷新接收页并创建新的分享链接。基础 HTTP 与端口配置不变。

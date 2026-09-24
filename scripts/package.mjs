@@ -27,12 +27,14 @@ cpSync('README.md', join(output, 'README.md'));
 mkdirSync(join(output, 'scripts'));
 cpSync('scripts/configure-firewall.ps1', join(output, 'scripts/configure-firewall.ps1'));
 writeFileSync(join(output, 'START-HERE.txt'), [
-  'Share My Window - development prototype, not a production security boundary.',
+  'Share My Window 0.2 - open a link, control the original tab, type directly.',
   'Run share-my-window.exe directly. LAN HTTP is the default; certificates are optional.',
   'Default listener: 0.0.0.0:18787 (all IPv4 interfaces). Access it using the actual LAN IP/name, not 0.0.0.0.',
   'The public address is inferred from the system route. On multi-adapter/VPN machines, set SWM_PUBLIC_ORIGIN=http://your-LAN-IP:18787 if needed.',
-  'Copy the Owner setup token from the server console into the extension. Never send it to viewers.',
-  'Use /test-page first. HTTP exposes signaling/tokens on the network; use a trusted LAN or opt into TLS. Load/reload the included extension in Chrome.',
+  'Set the service address and connection token in the extension, click Start sharing, then copy the link.',
+  'The viewer opens the link and controls immediately. Click the displayed page to type, including IME. No approval or control switches.',
+  'Video fills the receiver window; page layout, capture size and DPR follow automatically. Use the top toolbar or F11 for browser fullscreen.',
+  'Upgrading from 0.1: restart the server, reload the included extension and create a new link. Both sides must be updated.',
   'Read README.md and docs/RUNBOOK.md. Review docs/TEST_REPORT.md for unverified Windows/extension behavior.',
   'Administrator firewall setup: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1',
   'The firewall helper scopes TCP 18787 to this EXE and LocalSubnet; -WhatIf previews and -Remove revokes it.',
