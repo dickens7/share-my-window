@@ -74,7 +74,10 @@ export class PageController {
     if (input.kind === 'resize') return this.fit(input);
     if (input.kind === 'cut') {
       const surface = await this.surface(true);
-      if (surface?.selection) await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, commands: ['deleteBackward'] });
+      if (surface?.selection) {
+        await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, commands: ['deleteBackward'] });
+        await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      }
       return this.surface(true);
     }
     if ((input.kind === 'pointer' || input.kind === 'wheel') && (!this.viewport || performance.now() - this.metricsAt > 1000)) await this.measure();

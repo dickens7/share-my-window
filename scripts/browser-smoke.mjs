@@ -114,7 +114,7 @@ try {
     finally { pollBusy = false; }
   }, 15);
   const room = await (await fetch(origin + '/api/rooms', { method: 'POST', headers: { Authorization: `Bearer ${admin}` } })).json();
-  assert.equal(room.expiresAt, 0); check('No default fifteen-minute disconnect');
+  assert.equal(room.expiresAt, 0); assert.equal(room.inputProtocol, 2); check('No default fifteen-minute disconnect');
   owner = await websocket(origin.replace('http:', 'ws:') + '/ws'); const inbox = [];
   owner.addEventListener('message', e => {
     const message = JSON.parse(e.data); inbox.push(message);

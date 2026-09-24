@@ -321,7 +321,7 @@ async fn create_room(State(state): State<AppState>, headers: HeaderMap) -> Respo
         StatusCode::CREATED,
         Json(
             json!({"room":id, "hostToken":host_token, "viewerToken":viewer_token,
-        "expiresAt":expires_at, "publicOrigin":state.config.public_origin}),
+        "expiresAt":expires_at, "publicOrigin":state.config.public_origin, "inputProtocol":2}),
         ),
     )
         .into_response()

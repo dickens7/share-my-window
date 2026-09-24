@@ -2,7 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 const id = 'a'.repeat(32), base = `chrome-extension://${id}/`;
-let listener, lastGate, holdText;
+let listener, lastGate, holdText, protocol = 2;
 const commands = [], events = [], storage = new Map(), listeners = {};
 const tab = { id: 7, title: 'Existing tab', url: 'https://site.test/existing-session' };
 const eventSource = name => ({ addListener: fn => { listeners[name] = fn; } });
@@ -24,7 +24,7 @@ globalThis.chrome = {
     } },
 };
 globalThis.fetch = async (_url, options) => options.method === 'DELETE' ? new Response(null, { status: 204 }) : new Response(JSON.stringify({
-  room: 'a'.repeat(64), hostToken: 'b'.repeat(64), viewerToken: 'c'.repeat(64), publicOrigin: 'http://192.168.1.20:18787', expiresAt: 0,
+  room: 'a'.repeat(64), hostToken: 'b'.repeat(64), viewerToken: 'c'.repeat(64), publicOrigin: 'http://192.168.1.20:18787', expiresAt: 0, inputProtocol: protocol,
 }), { status: 201 });
 await import('../extension/worker.js');
 const rpc = (command, extra = {}, engine = false) => new Promise(resolve => listener({ target: 'worker', command, ...extra }, { id, url: base + (engine ? 'offscreen.html' : 'popup.html') }, resolve));
@@ -57,4 +57,12 @@ test('worker automatically enables control, keeps navigation alive and restores 
   assert.ok(commands.some(([m]) => m === 'Emulation.clearDeviceMetricsOverride'));
   assert.ok(commands.some(([m]) => m === 'detach'));
   assert.equal(commands.some(([m]) => ['Page.bringToFront', 'Page.navigate', 'Page.reload', 'Browser.setWindowBounds'].includes(m)), false);
+});
+
+test('an old running server produces an actionable version message, not a dead control UI', async () => {
+  protocol = 1;
+  const response = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) });
+  assert.equal(response.ok, false); assert.match(response.error, /0\.2\.0/);
+  assert.equal((await rpc('status')).value.active, false);
+  protocol = 2;
 });

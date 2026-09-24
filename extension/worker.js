@@ -59,7 +59,9 @@ async function start(message) {
     const room = await response.json();
     if (room.publicOrigin !== server || !['room', 'hostToken', 'viewerToken'].every(key => /^[a-f0-9]{64}$/.test(room[key]))
       || !Number.isFinite(room.expiresAt) || room.expiresAt < 0 || room.expiresAt > 0 && room.expiresAt <= Date.now()) throw new Error('服务返回了无效的分享链接。');
-    s.room = room; alive(s); await engine(s, 'connect', { server, room }); alive(s);
+    s.room = room; alive(s);
+    if (room.inputProtocol !== 2) throw new Error('服务端仍是旧版本，请重启为 0.2.0 后再分享。');
+    await engine(s, 'connect', { server, room }); alive(s);
     if (s.status === 'starting') s.status = 'waiting'; lastReason = '';
     if (room.expiresAt) s.expiry = setTimeout(() => void stop('共享已结束。'), room.expiresAt - Date.now());
     await badge(s.status === 'waiting' ? 'ON' : 'LIVE'); return view();
