@@ -24,14 +24,19 @@ cpSync('target/release/share-my-window.exe', join(output, 'share-my-window.exe')
 cpSync('extension', join(output, 'extension'), { recursive: true });
 cpSync('docs', join(output, 'docs'), { recursive: true });
 cpSync('README.md', join(output, 'README.md'));
+mkdirSync(join(output, 'scripts'));
+cpSync('scripts/configure-firewall.ps1', join(output, 'scripts/configure-firewall.ps1'));
 writeFileSync(join(output, 'START-HERE.txt'), [
   'Share My Window - development prototype, not a production security boundary.',
-  'Double-click share-my-window.exe, then load the unpacked extension/ folder in Chrome.',
-  'Default server: http://127.0.0.1:8787 (local testing only).',
+  'Configure TLS and SWM_PUBLIC_ORIGIN as described in docs/RUNBOOK.md, then run share-my-window.exe from PowerShell.',
+  'Default listener: 0.0.0.0:18787 (all IPv4 interfaces). Access it using the actual LAN IP/name, not 0.0.0.0.',
+  'Local HTTP tests only: set SWM_BIND=127.0.0.1:18787; see the runbook for the complete commands.',
   'Copy the Owner setup token from the server console into the extension. Never send it to viewers.',
   'Use /test-page first. Real LAN usage requires trusted TLS and SWM_PUBLIC_ORIGIN configuration.',
   'Read README.md and docs/RUNBOOK.md. Review docs/TEST_REPORT.md for unverified Windows/extension behavior.',
-  'Closing the server console ends its sessions. No services, firewall rules or certificates are installed.',
+  'Administrator firewall setup: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1',
+  'The firewall helper scopes TCP 18787 to this EXE and LocalSubnet; -WhatIf previews and -Remove revokes it.',
+  'Closing the server console ends its sessions. The server itself does not install firewall rules, services or certificates.',
 ].join('\r\n') + '\r\n');
 writeFileSync(join(output, 'BUILD-INFO.json'), JSON.stringify({ version, commit, dirty, platform: process.platform, arch: process.arch, builtAt: new Date().toISOString() }, null, 2));
 function files(directory) {
