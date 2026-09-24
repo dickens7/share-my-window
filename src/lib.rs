@@ -140,6 +140,33 @@ impl AppState {
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route(
+            "/test-page",
+            get(|| async {
+                asset(
+                    "text/html; charset=utf-8",
+                    include_str!("../web/test-page.html"),
+                )
+            }),
+        )
+        .route(
+            "/test-page.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/test-page.js"),
+                )
+            }),
+        )
+        .route(
+            "/protocol.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../extension/core.js"),
+                )
+            }),
+        )
+        .route(
             "/health",
             get(|| async { Json(json!({"ok":true,"version":"0.1.0"})) }),
         )

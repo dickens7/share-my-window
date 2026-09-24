@@ -1,5 +1,21 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Share My Window</title><link rel="stylesheet" href="/style.css">
-<main><h1>Share My Window</h1><p>配对服务已运行。接收界面将在下一阶段接入。</p></main>
-<script type="module" src="/viewer.js"></script></html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Share My Window · 接收共享</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header class="topbar"><a class="brand" href="/">SW<span> / </span>Share My Window</a><span class="tag">原标签页 · 主动授权 · 局域网优先</span></header>
+<main>
+<section class="intro"><p class="eyebrow">A WINDOW, NOT YOUR COMPUTER</p><h1>一起用这个页面。<br><span>不交出整台电脑。</span></h1><p>画面来自分享者已打开的标签页。先请求观看，获得单独授权后再操作。</p></section>
+<section id="join-panel" class="card"><form id="join-form">
+<label>邀请链接<input id="invite" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴分享者发送的一次性邀请"></label>
+<label>你的显示名<input id="name" maxlength="64" value="访客" autocomplete="off"></label>
+<button id="join" type="submit" class="primary">请求接入</button><p id="invite-ready" class="hint" hidden>邀请已读取，敏感片段已从地址栏清除。</p>
+</form></section>
+<section class="viewer-card">
+<div class="session-bar"><div><span id="dot" class="dot"></span><strong id="status" role="status">尚未连接</strong></div><div><button id="fullscreen" type="button">全屏观看</button><button id="leave" class="danger" type="button" disabled>断开连接</button></div></div>
+<div id="stage"><video id="video" autoplay playsinline muted tabindex="0" aria-label="远端标签页。获得授权并开启输入后可点击和使用编辑键。"></video><div id="placeholder"><span class="window-icon">▢</span><p id="placeholder-text">等待一份邀请</p></div></div>
+<div class="controls"><label class="toggle"><input id="control" type="checkbox" disabled><span>接管页面输入</span></label><span id="permission" class="hint">仅观看 · 房主尚未授予控制</span></div>
+<div class="text-panel"><label for="text">远程文字输入</label><div class="text-row"><textarea id="text" maxlength="1024" rows="2" placeholder="先点击远端输入框，再在这里完成中文输入，点击发送。" disabled></textarea><button id="send-text" type="button" disabled>发送文字</button></div><div class="key-row"><button type="button" data-key="Enter" disabled>Enter</button><button type="button" data-key="Tab" disabled>Tab</button><button type="button" data-key="Backspace" disabled>退格</button><span class="hint">支持左键、滚动和基础编辑键；不转发系统快捷键。</span></div></div>
+</section>
+<p id="notice" class="notice" role="status" aria-live="polite"></p>
+<footer>邀请仅用于本次接入。连接中断后需要新的邀请与批准。已看见的内容无法收回，请尊重分享者的隐私。</footer>
+</main><script type="module" src="/viewer.js"></script></body></html>
