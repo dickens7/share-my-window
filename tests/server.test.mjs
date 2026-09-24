@@ -17,7 +17,7 @@ before(async () => {
   wsUrl = `ws://127.0.0.1:${port}/ws`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SWM_')));
   Object.assign(env, { SWM_ADMIN_TOKEN: admin, SWM_BIND: `127.0.0.1:${port}`, SWM_PUBLIC_ORIGIN: origin });
-  child = spawn(resolve('target/debug/share-my-window' + (process.platform === 'win32' ? '.exe' : '')), [], { env, stdio: 'pipe' });
+  child = spawn(process.env.SWM_TEST_SERVER || resolve('target/debug/share-my-window' + (process.platform === 'win32' ? '.exe' : '')), [], { env, stdio: 'pipe' });
   let startup = '';
   child.stderr.on('data', chunk => startup += chunk.toString());
   child.on('error', error => { startup += error.message; });

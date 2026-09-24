@@ -1,0 +1,45 @@
+// Build a Windows bundle. Generated outputs live only under ignored dist/.
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve, join, relative } from 'node:path';
+process.chdir(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
+if (process.platform !== 'win32') throw new Error('This packaging script targets Windows. Build cargo release directly on other platforms.');
+function run(command, args, capture = false) {
+  const result = spawnSync(command, args, { stdio: capture ? 'pipe' : 'inherit', encoding: 'utf8', windowsHide: true });
+  if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || `${command} failed`);
+  return result.stdout?.trim();
+}
+run('cargo', ['build', '--release', '--locked']);
+const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const commit = run('git', ['rev-parse', '--short', 'HEAD'], true);
+const dirty = Boolean(run('git', ['status', '--porcelain'], true));
+const name = `share-my-window-${version}-windows-${process.arch}-${commit}${dirty ? '-working' : ''}`;
+const output = resolve('dist', name);
+const archive = output + '.zip';
+if (existsSync(output) || existsSync(archive)) throw new Error(`Output already exists; preserve or explicitly remove it before repackaging: ${output}`);
+mkdirSync(output, { recursive: true });
+cpSync('target/release/share-my-window.exe', join(output, 'share-my-window.exe'));
+cpSync('extension', join(output, 'extension'), { recursive: true });
+cpSync('docs', join(output, 'docs'), { recursive: true });
+cpSync('README.md', join(output, 'README.md'));
+writeFileSync(join(output, 'START-HERE.txt'), [
+  'Share My Window - development prototype, not a production security boundary.',
+  'Double-click share-my-window.exe, then load the unpacked extension/ folder in Chrome.',
+  'Default server: http://127.0.0.1:8787 (local testing only).',
+  'Copy the Owner setup token from the server console into the extension. Never send it to viewers.',
+  'Use /test-page first. Real LAN usage requires trusted TLS and SWM_PUBLIC_ORIGIN configuration.',
+  'Read README.md and docs/RUNBOOK.md. Review docs/TEST_REPORT.md for unverified Windows/extension behavior.',
+  'Closing the server console ends its sessions. No services, firewall rules or certificates are installed.',
+].join('\r\n') + '\r\n');
+writeFileSync(join(output, 'BUILD-INFO.json'), JSON.stringify({ version, commit, dirty, platform: process.platform, arch: process.arch, builtAt: new Date().toISOString() }, null, 2));
+function files(directory) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)]);
+}
+const hashes = files(output).sort().map(path => `${createHash('sha256').update(readFileSync(path)).digest('hex')}  ${relative(output, path).replaceAll('\\', '/')}`).join('\n');
+writeFileSync(join(output, 'SHA256SUMS.txt'), hashes + '\n');
+const quote = value => "'" + value.replaceAll("'", "''") + "'";
+run('powershell.exe', ['-NoProfile', '-Command', `Compress-Archive -LiteralPath ${quote(output)} -DestinationPath ${quote(archive)} -CompressionLevel Optimal`]);
+console.log(`Bundle: ${output}\nArchive: ${archive}`);
+console.log('No credentials, node_modules, user browser profiles or private keys are included.');
