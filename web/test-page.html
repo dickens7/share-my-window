@@ -1,7 +1,8 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Share My Window · 隔离验证页</title><link rel="stylesheet" href="/style.css"></head>
-<body><main><h1>原标签页验证场景</h1><p>仅用于开发测试；没有真实账号或第三方服务。</p>
+<body class="fixture"><main><h1>原标签页验证场景</h1><p>仅用于开发测试；没有真实账号或第三方服务。</p>
 <section class="card"><label>文字输入<input id="editor" value="这个页面已打开，保持当前状态"></label><p><button id="count">点击计数</button> <output id="counter">0</output></p><label>中文与多行输入<textarea id="multiline" rows="3"></textarea></label></section>
+<section class="card"><label>富文本直接输入<div id="editable" contenteditable="true"></div></label></section>
 <section class="card"><canvas id="source" width="640" height="360"></canvas></section>
-<section class="card"><h2>手动边界验证</h2><p><a href="/test-page?next=1">同站跳转</a> · <a href="https://example.com">跨站跳转</a> · <a href="/test-page" target="_blank" rel="noopener">打开新标签页</a></p><label>文件选择（扩展应结束共享）<input type="file"></label></section>
+<section class="card"><h2>手动边界验证</h2><p><a href="/test-page?next=1">同站跳转</a> · <a href="https://example.com">跨站跳转</a> · <a href="/test-page" target="_blank" rel="noopener">打开新标签页</a></p><label>文件选择（不再结束共享）<input type="file"></label></section>
 <section class="card"><h2>滚动验证</h2><p>向下滚动检查远端坐标和滚轮。</p><div id="scroll-space"></div><p>页面底部</p></section>
 </main><script src="/test-page.js"></script></body></html>

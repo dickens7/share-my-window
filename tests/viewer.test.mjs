@@ -23,7 +23,7 @@ test('scroll modes normalize to bounded CSS pixel deltas', () => {
   assert.equal(wheelPixels(2, 1, 800), 32); assert.equal(wheelPixels(1, 2, 800), 800);
   assert.equal(wheelPixels(-1e9, 0, 800), -1500); assert.equal(wheelPixels(NaN, 0, 800), 0);
 });
-test('receiver only accepts the explicit grant schema', () => {
+test('receiver recognizes the automatic connection-ready schema', () => {
   assert.ok(validGate({ type: 'gate', enabled: false, generation: 0 }));
   assert.ok(validGate({ type: 'gate', enabled: true, generation: 2 }));
   assert.equal(validGate({ type: 'gate', enabled: true, generation: 0 }), false);

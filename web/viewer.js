@@ -1,205 +1,163 @@
-import { parseInvite, videoPoint, wheelPixels, validGate } from './viewer-core.js';
-import { EDIT_KEYS } from './protocol.js';
+import { parseInvite, videoPoint, validGate } from './viewer-core.js';
+import { PROTOCOL_VERSION } from './protocol.js';
+import { DirectInput } from './direct-input.js';
 const $ = id => document.getElementById(id);
-const video = $('video');
-$('transport-warning').hidden = location.protocol !== 'http:';
-let invitation = null, context = null, inputEnabled = false, composing = false;
-let pressed = new Map(), pointerDown = false, lastPoint = null, lastMove = 0;
-const notice = text => { $('notice').textContent = text; };
-function status(text, live = false) { $('status').textContent = text; $('dot').classList.toggle('live', live); }
-try { if (location.hash) invitation = parseInvite(location.href, location.origin); } catch (error) { notice(error.message); }
-// Fragment secrets never reach HTTP and are removed before any connection attempt.
-history.replaceState(null, '', location.pathname);
-$('invite-ready').hidden = !invitation;
-if (invitation) { $('invite').placeholder = '已读取一次性邀请'; $('placeholder-text').textContent = '点击“请求接入”，等待分享者批准'; }
-function canInput() { return inputEnabled && context && !context.ended && context.gate.enabled && context.channel?.readyState === 'open'; }
-function updateControls() {
-  const granted = Boolean(context?.gate.enabled && context.channel?.readyState === 'open' && !context.ended);
-  $('control').disabled = !granted;
-  if (!granted) { inputEnabled = false; $('control').checked = false; }
-  $('permission').textContent = granted ? (inputEnabled ? '已开启输入 · 点击画面后操作' : '房主已授权 · 勾选左侧开关以操作') : '仅观看 · 房主尚未授予控制';
-  $('text').disabled = !canInput(); $('send-text').disabled = !canInput() || composing;
-  document.querySelectorAll('[data-key]').forEach(button => button.disabled = !canInput());
-  video.classList.toggle('interactive', Boolean(canInput()));
+const video = $('video'), stage = $('stage'), toolbar = $('toolbar');
+let context = null, invitation = null, hideTimer, noticeTimer, resizeTimer;
+function notice(text) {
+  clearTimeout(noticeTimer); $('notice').textContent = text; $('notice').hidden = !text;
+  if (text) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6500);
 }
+function status(text) { $('status').textContent = text; $('connection').textContent = text; }
+function showToolbar() {
+  toolbar.classList.remove('tucked'); clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => { if (!toolbar.matches(':hover') && $('placeholder').hidden) toolbar.classList.add('tucked'); }, 1800);
+}
+const ready = () => Boolean(context && !context.ended && context.gate.enabled && context.channel?.readyState === 'open');
 function sendInput(payload) {
-  if (!canInput()) return false;
+  if (!ready()) return false;
   const s = context;
-  if (s.channel.bufferedAmount > 65536) { finish(s, '输入通道拥塞，已停止连接。'); return false; }
-  try { s.channel.send(JSON.stringify({ v: 1, generation: s.gate.generation, seq: ++s.seq, ...payload })); return true; }
-  catch { finish(s, '输入通道已断开。'); return false; }
+  try {
+    if (s.channel.bufferedAmount > 1048576 && payload.kind === 'pointer' && payload.phase === 'move') return false;
+    s.channel.send(JSON.stringify({ v: PROTOCOL_VERSION, generation: s.gate.generation, seq: ++s.seq, ...payload })); return true;
+  } catch { finish(s, '连接已断开。'); return false; }
 }
-function releaseLocalInput() {
-  for (const [key, shift] of pressed) sendInput({ kind: 'key', phase: 'up', key, shift });
-  pressed.clear();
-  if (pointerDown && lastPoint) sendInput({ kind: 'pointer', phase: 'up', ...lastPoint, buttons: 0, clicks: 1 });
-  pointerDown = false;
+const input = new DirectInput({ surface: video, sink: $('keyboard-sink'), send: sendInput, ready, notice,
+  point: e => videoPoint(e.clientX, e.clientY, video.getBoundingClientRect(), video.videoWidth, video.videoHeight) });
+function sendSize(force = false) {
+  if (!ready()) return;
+  const rect = stage.getBoundingClientRect();
+  const scale = Math.min(1, 8192 / Math.max(rect.width, rect.height));
+  const size = { kind: 'resize', width: Math.max(16, Math.round(rect.width * scale)), height: Math.max(16, Math.round(rect.height * scale)), dpr: Math.max(.5, Math.min(4, devicePixelRatio || 1)) };
+  const stamp = JSON.stringify(size);
+  if (!force && context.lastSize === stamp) return;
+  context.lastSize = stamp; sendInput(size);
 }
 function signal(s, message) {
-  if (s !== context || s.ended || s.ws?.readyState !== WebSocket.OPEN) throw new Error('信令连接已断开。');
+  if (s !== context || s.ended || s.ws?.readyState !== WebSocket.OPEN) throw new Error('连接已断开。');
   s.ws.send(JSON.stringify(message));
 }
 function finish(s, reason) {
   if (!s || s.ended) return;
-  releaseLocalInput(); s.ended = true;
-  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearInterval(s.ping);
+  input.release(); s.ended = true;
+  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearInterval(s.ping); clearInterval(s.displayPoll);
   s.channel?.close(); s.pc?.close();
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
   s.ws?.close();
   for (const track of video.srcObject?.getTracks() || []) track.stop();
-  video.pause(); video.srcObject = null;
-  inputEnabled = false; pressed.clear(); pointerDown = false; invitation = null;
-  $('control').checked = false; $('leave').disabled = true; $('join-panel').hidden = false; $('join').disabled = false;
-  $('placeholder').hidden = false; $('placeholder-text').textContent = '连接已结束'; $('invite-ready').hidden = true;
-  $('invite').value = ''; $('invite').placeholder = '请获取一份新的邀请';
-  status('已断开'); notice(reason); updateControls();
+  video.pause(); video.srcObject = null; video.style.cursor = 'default';
+  $('page-dialog').close(); $('placeholder').hidden = false; $('join-form').hidden = false;
+  $('leave').disabled = true; $('dimensions').textContent = ''; toolbar.classList.remove('tucked');
+  status(reason || '共享已结束。');
 }
 async function makePeer(s, offer) {
   if (s.pc) throw new Error('重复连接协商。');
   const pc = new RTCPeerConnection({ iceServers: [] }); s.pc = pc;
-  pc.onicecandidate = event => {
-    try { signal(s, { type: 'signal', kind: 'ice', value: event.candidate?.toJSON() || null }); }
-    catch (error) { finish(s, error.message); }
-  };
+  pc.onicecandidate = event => { try { signal(s, { type: 'signal', kind: 'ice', value: event.candidate?.toJSON() || null }); } catch (e) { finish(s, e.message); } };
   pc.ontrack = event => {
     video.srcObject = event.streams[0] || new MediaStream([event.track]);
-    event.track.onended = () => finish(s, '分享者停止了画面传输。');
-    void video.play().catch(() => notice('请点击画面开始播放。'));
+    event.track.onended = () => finish(s, '分享者已结束共享。');
+    void video.play().catch(() => notice('点击画面开始播放。'));
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'connected') { clearTimeout(s.peerTimer); status('已连接 · 原标签页画面', true); }
-    if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) finish(s, '点对点连接中断。需要新的邀请和批准。');
+    if (pc.connectionState === 'connected') { clearTimeout(s.peerTimer); status('已连接'); showToolbar(); }
+    if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) finish(s, '连接已断开，请重新获取分享链接。');
   };
   pc.ondatachannel = event => {
-    if (event.channel.label !== 'control' || s.channel) { event.channel.close(); finish(s, '收到未知数据通道。'); return; }
+    if (event.channel.label !== 'control' || s.channel) { event.channel.close(); return; }
     const channel = event.channel; s.channel = channel;
-    channel.onopen = updateControls;
-    channel.onclose = () => finish(s, '分享者关闭了控制通道。');
-    channel.onerror = () => finish(s, '控制通道出错。');
+    channel.onopen = () => { sendSize(true); input.focus(); };
+    channel.onclose = () => finish(s, '共享已结束。');
+    channel.onerror = () => finish(s, '连接出现错误。');
     channel.onmessage = event => {
       try {
-        if (typeof event.data !== 'string' || event.data.length > 8192) throw new Error('权限消息无效。');
-        const gate = JSON.parse(event.data);
-        if (!validGate(gate) || gate.generation < s.gate.generation) throw new Error('权限消息无效。');
-        if (gate.generation !== s.gate.generation) { pressed.clear(); pointerDown = false; s.seq = 0; }
-        s.gate = gate;
-        if (!gate.enabled) { inputEnabled = false; $('control').checked = false; }
-        updateControls();
-      } catch (error) { finish(s, error.message); }
+        if (typeof event.data !== 'string' || event.data.length > 524288) return;
+        const message = JSON.parse(event.data);
+        if (message.type === 'gate') {
+          if (!validGate(message) || message.generation < s.gate.generation) return;
+          if (message.generation !== s.gate.generation) s.seq = 0;
+          s.gate = message; sendSize(true); input.focus();
+        } else if (message.type === 'surface') input.feedback(message);
+        else if (message.type === 'viewport') { s.viewport = message; updateDimensions(); }
+        else if (message.type === 'notice') notice(String(message.text || ''));
+        else if (message.type === 'dialog') {
+          input.release(); $('dialog-message').textContent = message.message;
+          $('dialog-text').hidden = message.dialogType !== 'prompt'; $('dialog-text').value = message.defaultPrompt || '';
+          $('dialog-cancel').hidden = message.dialogType === 'alert';
+          if (!$('page-dialog').open) $('page-dialog').showModal();
+        }
+      } catch (e) { notice(e.message); }
     };
   };
   await pc.setRemoteDescription(offer);
   for (const ice of s.ice.splice(0)) await pc.addIceCandidate(ice);
   await pc.setLocalDescription(await pc.createAnswer());
   signal(s, { type: 'signal', kind: 'answer', value: pc.localDescription.toJSON() });
-  s.peerTimer = setTimeout(() => finish(s, '点对点连接超时。请检查局域网连通性、防火墙和网络隔离设置。'), 25000);
+  s.peerTimer = setTimeout(() => finish(s, '画面连接超时，请检查两端网络。'), 25000);
 }
 async function receive(s, message) {
   if (s.ended) return;
   switch (message.type) {
-    case 'joined': clearTimeout(s.joinTimer); status('等待分享者批准'); $('placeholder-text').textContent = '对方批准之前，不会传输画面'; break;
-    case 'approved': s.approved = true; status('已获观看批准 · 正在连接'); $('placeholder-text').textContent = '正在建立点对点连接'; break;
+    case 'joined': clearTimeout(s.joinTimer); status('正在连接共享页面…'); break;
+    case 'approved': s.accepted = true; break;
     case 'signal':
-      if (!s.approved) throw new Error('未经批准的连接协商。');
+      if (!s.accepted) throw new Error('连接尚未准备好。');
       if (message.kind === 'offer') await makePeer(s, message.value);
       else if (message.kind === 'ice') {
         if (s.pc?.remoteDescription) await s.pc.addIceCandidate(message.value);
-        else { if (s.ice.length >= 128) throw new Error('ICE 消息过多。'); s.ice.push(message.value); }
-      } else throw new Error('信令角色错误。');
+        else s.ice.push(message.value);
+      }
       break;
     case 'pong': s.lastPong = Date.now(); break;
-    case 'closed': finish(s, `共享已结束：${message.reason}。请让分享者生成新邀请。`); break;
-    case 'error': finish(s, `接入失败：${message.code}。请确认邀请有效且未被使用。`); break;
-    default: throw new Error('未知信令。');
+    case 'closed': finish(s, '分享已结束。'); break;
+    case 'error': finish(s, `连接失败：${message.code}。请确认分享链接仍然有效。`); break;
   }
 }
-$('join-form').onsubmit = event => {
-  event.preventDefault();
+function connect(invite) {
   if (context && !context.ended) return;
   try {
-    if (typeof RTCPeerConnection !== 'function' || typeof WebSocket !== 'function') throw new Error('当前浏览器或策略不支持 WebRTC/WebSocket，请更换兼容浏览器或检查策略。');
-    const invite = invitation || parseInvite($('invite').value.trim(), location.origin);
-    const name = $('name').value.trim() || '访客';
-    if ([...name].length > 64 || /[\x00-\x1F\x7F]/u.test(name)) throw new Error('请填写 64 字符以内的显示名。');
-    $('invite').value = ''; invitation = null; notice('');
-    const s = { ended: false, approved: false, gate: { enabled: false, generation: 0 }, seq: 0, ice: [], chain: Promise.resolve(), lastPong: Date.now() };
+    if (typeof RTCPeerConnection === 'undefined') throw new Error('当前浏览器不支持 WebRTC，请使用 Chrome 或 Edge。');
+    const s = { ended: false, accepted: false, gate: { enabled: false, generation: 0 }, seq: 0, ice: [], chain: Promise.resolve(), lastPong: Date.now() };
     context = s;
     const url = new URL('/ws', location.origin); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     s.ws = new WebSocket(url);
     s.ws.onopen = () => {
-      signal(s, { type: 'join', role: 'viewer', room: invite.room, token: invite.token, name });
-      invite.token = ''; invite.room = '';
+      signal(s, { type: 'join', role: 'viewer', room: invite.room, token: invite.token, name: '' });
       s.ping = setInterval(() => {
-        if (Date.now() - s.lastPong > 45000) { finish(s, '配对服务失去响应。'); return; }
-        try { signal(s, { type: 'ping' }); } catch { finish(s, '配对连接已断开。'); }
+        if (Date.now() - s.lastPong > 45000) { finish(s, '服务已断开。'); return; }
+        try { signal(s, { type: 'ping' }); } catch { finish(s, '服务已断开。'); }
       }, 20000);
+      s.displayPoll = setInterval(() => sendSize(), 1000);
     };
     s.ws.onmessage = event => {
-      try { const message = JSON.parse(event.data); s.chain = s.chain.then(() => receive(s, message)).catch(error => finish(s, error.message)); }
-      catch { finish(s, '信令格式错误。'); }
+      try { const message = JSON.parse(event.data); s.chain = s.chain.then(() => receive(s, message)).catch(e => finish(s, e.message)); }
+      catch { finish(s, '连接数据错误。'); }
     };
-    s.ws.onerror = () => finish(s, '无法连接配对服务。请检查服务地址、防火墙；使用 HTTPS 时也请检查证书。');
-    s.ws.onclose = () => finish(s, '配对连接已关闭。');
-    s.joinTimer = setTimeout(() => finish(s, '接入请求超时。'), 8000);
-    $('join-panel').hidden = true; $('leave').disabled = false;
-    status('正在请求接入'); $('placeholder-text').textContent = '正在连接分享者';
-  } catch (error) { notice(error.message); }
+    s.ws.onerror = () => finish(s, '无法连接分享服务，请检查地址和浏览器代理。');
+    s.ws.onclose = () => finish(s, '分享已结束。');
+    s.joinTimer = setTimeout(() => finish(s, '服务连接超时。'), 8000);
+    $('join-form').hidden = true; $('leave').disabled = false; status('正在连接共享页面…');
+  } catch (e) { status(e.message); $('join-form').hidden = false; }
+}
+function updateDimensions() {
+  $('dimensions').textContent = video.videoWidth ? `${video.videoWidth} × ${video.videoHeight}` : '';
+}
+$('leave').onclick = () => finish(context, '已断开连接。');
+$('fullscreen').onclick = () => {
+  const promise = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  promise.catch(() => notice('可使用浏览器 F11 全屏。'));
 };
-$('leave').onclick = () => finish(context, '你已断开共享。');
-$('fullscreen').onclick = () => $('stage').requestFullscreen().catch(() => notice('浏览器未允许全屏。'));
-$('control').onchange = () => { releaseLocalInput(); inputEnabled = $('control').checked; updateControls(); };
-window.addEventListener('blur', () => { releaseLocalInput(); inputEnabled = false; $('control').checked = false; updateControls(); });
-window.addEventListener('pagehide', () => finish(context, '接收页面已关闭。'));
-video.addEventListener('loadeddata', () => { $('placeholder').hidden = true; });
+$('join-form').onsubmit = e => { e.preventDefault(); try { connect(parseInvite($('invite').value.trim(), location.origin)); } catch (error) { status(error.message); } };
+$('page-dialog').addEventListener('close', () => { if (ready()) { sendInput({ kind: 'dialog', accept: $('page-dialog').returnValue === 'ok', text: $('dialog-text').value }); input.focus(); } });
+video.addEventListener('loadeddata', () => { $('placeholder').hidden = true; showToolbar(); updateDimensions(); });
+video.addEventListener('resize', updateDimensions);
 video.addEventListener('click', () => { if (video.paused) void video.play().catch(() => {}); });
-const point = event => videoPoint(event.clientX, event.clientY, video.getBoundingClientRect(), video.videoWidth, video.videoHeight);
-video.addEventListener('pointerdown', event => {
-  if (!canInput() || event.button !== 0) return;
-  const p = point(event); if (!p) return;
-  event.preventDefault(); video.focus(); video.setPointerCapture(event.pointerId);
-  pointerDown = true; lastPoint = p;
-  sendInput({ kind: 'pointer', phase: 'down', ...p, buttons: 1, clicks: Math.min(2, Math.max(1, event.detail)) });
-});
-video.addEventListener('pointermove', event => {
-  if (!canInput() || performance.now() - lastMove < 33) return;
-  const p = point(event); if (!p) return;
-  lastMove = performance.now(); lastPoint = p;
-  sendInput({ kind: 'pointer', phase: 'move', ...p, buttons: pointerDown ? 1 : 0, clicks: 1 });
-});
-video.addEventListener('pointerup', event => {
-  if (!pointerDown) return;
-  const p = point(event) || lastPoint; pointerDown = false;
-  if (p) sendInput({ kind: 'pointer', phase: 'up', ...p, buttons: 0, clicks: Math.min(2, Math.max(1, event.detail)) });
-});
-video.addEventListener('pointercancel', releaseLocalInput);
-video.addEventListener('blur', releaseLocalInput);
-video.addEventListener('contextmenu', event => { if (canInput()) event.preventDefault(); });
-video.addEventListener('wheel', event => {
-  if (!canInput()) return;
-  const p = point(event); if (!p) return;
-  event.preventDefault();
-  sendInput({ kind: 'wheel', ...p, dx: wheelPixels(event.deltaX, event.deltaMode, video.clientHeight), dy: wheelPixels(event.deltaY, event.deltaMode, video.clientHeight) });
-}, { passive: false });
-video.addEventListener('keydown', event => {
-  if (!canInput() || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
-  if (Object.hasOwn(EDIT_KEYS, event.key)) {
-    event.preventDefault(); pressed.set(event.key, event.shiftKey);
-    sendInput({ kind: 'key', phase: 'down', key: event.key, shift: event.shiftKey });
-  } else if (event.key.length === 1) { event.preventDefault(); sendInput({ kind: 'text', text: event.key }); }
-});
-video.addEventListener('keyup', event => {
-  if (!pressed.has(event.key)) return;
-  event.preventDefault(); const shift = pressed.get(event.key); pressed.delete(event.key);
-  sendInput({ kind: 'key', phase: 'up', key: event.key, shift });
-});
-$('text').addEventListener('compositionstart', () => { composing = true; updateControls(); });
-$('text').addEventListener('compositionend', () => { composing = false; updateControls(); });
-$('send-text').onclick = () => {
-  if (!composing && $('text').value && sendInput({ kind: 'text', text: $('text').value })) $('text').value = '';
-};
-for (const button of document.querySelectorAll('[data-key]')) button.onclick = () => {
-  const key = button.dataset.key;
-  sendInput({ kind: 'key', phase: 'down', key, shift: false });
-  sendInput({ kind: 'key', phase: 'up', key, shift: false });
-};
-updateControls();
+window.addEventListener('pagehide', () => finish(context, '接收页面已关闭。'));
+window.addEventListener('pointermove', e => { if (e.clientY < 12) showToolbar(); });
+toolbar.addEventListener('pointerleave', showToolbar);
+new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 80); }).observe(stage);
+window.visualViewport?.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 80); });
+try { if (location.hash) invitation = parseInvite(location.href, location.origin); } catch (error) { status(error.message); }
+history.replaceState(null, '', location.pathname);
+if (invitation) connect(invitation);
+else { status('打开分享者发来的链接，即可使用共享页面。'); $('join-form').hidden = false; }

@@ -1,80 +1,60 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
-
 const id = 'a'.repeat(32), base = `chrome-extension://${id}/`;
-let listener, lastGate, holdMetrics = null, holdTab = null;
-const commands = [], events = [], storage = new Map();
+let listener, lastGate, holdText;
+const commands = [], events = [], storage = new Map(), listeners = {};
 const tab = { id: 7, title: 'Existing tab', url: 'https://site.test/existing-session' };
-const eventSource = () => ({ addListener() {} });
-const originalFetch = globalThis.fetch;
+const eventSource = name => ({ addListener: fn => { listeners[name] = fn; } });
+const oldFetch = globalThis.fetch;
 globalThis.chrome = {
-  runtime: { id, getURL: path => base + path, getContexts: async () => [],
-    onMessage: { addListener: fn => { listener = fn; } },
+  runtime: { id, getURL: p => base + p, getContexts: async () => [], onMessage: { addListener: fn => { listener = fn; } },
     sendMessage: async message => { events.push(message); if (message.command === 'gate') lastGate = message.gate; return { ok: true }; } },
-  storage: { session: { get: async key => ({ [key]: storage.get(key) }), set: async data => Object.entries(data).forEach(([k,v]) => storage.set(k,v)), remove: async key => storage.delete(key) } },
-  action: { setBadgeText: async () => {} },
-  offscreen: { createDocument: async () => {}, closeDocument: async () => {} },
-  tabCapture: { getMediaStreamId: async ({ targetTabId }) => { assert.equal(targetTabId, 7); return 'existing-tab-stream'; } },
-  tabs: { get: async () => holdTab ? holdTab() : tab, onRemoved: eventSource(), onUpdated: eventSource() },
-  debugger: { attach: async target => commands.push(['attach', target]), detach: async target => commands.push(['detach', target]),
-    onEvent: eventSource(), onDetach: eventSource(),
-    sendCommand: async (target, method, params) => {
-      assert.deepEqual(target, { tabId: 7 }); commands.push([method, params]);
-      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: tab.url } } };
-      if (method === 'Page.getLayoutMetrics') return holdMetrics ? holdMetrics() : { cssVisualViewport: { clientWidth: 1000, clientHeight: 800 } };
+  storage: { session: { get: async k => ({ [k]: storage.get(k) }), set: async data => Object.entries(data).forEach(([k,v]) => storage.set(k,v)), remove: async k => storage.delete(k) } },
+  action: { setBadgeText: async () => {} }, offscreen: { createDocument: async () => {}, closeDocument: async () => {} },
+  tabCapture: { getMediaStreamId: async ({ targetTabId }) => { assert.equal(targetTabId, 7); return 'original-stream'; } },
+  tabs: { get: async () => tab, onRemoved: eventSource('removed'), onUpdated: eventSource('updated') },
+  debugger: { attach: async t => commands.push(['attach',t]), detach: async t => commands.push(['detach',t]),
+    onEvent: eventSource('event'), onDetach: eventSource('detach'), sendCommand: async (target, method, params) => {
+      assert.deepEqual(target, { tabId: 7 }); commands.push([method,params]);
+      if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 1000, clientHeight: 800 } };
+      if (method === 'Input.insertText' && holdText) return holdText();
+      if (method === 'Runtime.evaluate') return { result: { value: { cursor: 'text', selection: '', editable: true } } };
       return {};
-    },
-  },
+    } },
 };
-globalThis.fetch = async (_url, options) => options.method === 'DELETE' ? new Response(null, { status: 204 }) :
-  new Response(JSON.stringify({ room: 'a'.repeat(64), hostToken: 'b'.repeat(64), viewerToken: 'c'.repeat(64),
-    publicOrigin: 'http://192.168.1.20:18787', expiresAt: Date.now() + 60000 }), { status: 201 });
+globalThis.fetch = async (_url, options) => options.method === 'DELETE' ? new Response(null, { status: 204 }) : new Response(JSON.stringify({
+  room: 'a'.repeat(64), hostToken: 'b'.repeat(64), viewerToken: 'c'.repeat(64), publicOrigin: 'http://192.168.1.20:18787', expiresAt: 0,
+}), { status: 201 });
 await import('../extension/worker.js');
-function rpc(command, extra = {}, fromEngine = false) {
-  return new Promise(resolve => listener({ target: 'worker', command, ...extra }, { id, url: base + (fromEngine ? 'offscreen.html' : 'popup.html') }, resolve));
-}
-after(async () => { await rpc('stop'); globalThis.fetch = originalFetch; delete globalThis.chrome; });
-
-test('worker preserves original tab and enforces approval, revocation and queued-input invalidation', async () => {
-  const started = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) });
-  assert.equal(started.ok, true); assert.equal(started.value.tabId, 7);
-  const sessionId = events.find(message => message.command === 'capture').sessionId;
+const rpc = (command, extra = {}, engine = false) => new Promise(resolve => listener({ target: 'worker', command, ...extra }, { id, url: base + (engine ? 'offscreen.html' : 'popup.html') }, resolve));
+after(async () => { await rpc('stop'); globalThis.fetch = oldFetch; delete globalThis.chrome; });
+test('worker automatically enables control, keeps navigation alive and restores viewport on stop', async () => {
+  const result = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) }); assert.equal(result.ok, true, result.error);
+  const sessionId = events.find(e => e.command === 'capture').sessionId;
   const engine = (command, extra = {}) => rpc(command, { sessionId, ...extra }, true);
-  await engine('pending', { name: 'Test guest' });
-  await rpc('approve'); await engine('approved');
-  const remoteText = (seq, generation, text = '测试输入') => JSON.stringify({ v: 1, seq, generation, kind: 'text', text });
-  await engine('input', { raw: remoteText(1, 1) }); await delay(1);
-  assert.equal(commands.some(([method]) => method === 'Input.insertText'), false);
-  assert.equal((await rpc('grant')).ok, true);
-  const generation = lastGate.generation;
-  await engine('input', { raw: remoteText(1, generation) }); await delay(1);
-  assert.equal(commands.filter(([method]) => method === 'Input.insertText').length, 1);
-  await engine('input', { raw: JSON.stringify({ v: 1, seq: 2, generation, kind: 'text', text: 'forbidden', method: 'Runtime.evaluate' }) });
-  assert.equal(commands.some(([method]) => method === 'Runtime.evaluate' || method === 'Page.bringToFront'), false);
-
+  await engine('pending'); await engine('approved'); await engine('connected');
+  assert.equal(lastGate.enabled, true); assert.equal((await rpc('status')).value.status, 'connected');
+  let seq = 0;
+  const send = data => engine('input', { raw: JSON.stringify({ v: 2, seq: ++seq, generation: lastGate.generation, ...data }) });
+  await send({ kind: 'resize', width: 1440, height: 900, dpr: 1.5 }); await delay(20);
+  assert.ok(commands.some(([m,p]) => m === 'Emulation.setDeviceMetricsOverride' && p.width === 1440 && p.deviceScaleFactor === 1.5));
+  await send({ kind: 'text', text: '直接输入' }); await delay(20);
+  assert.ok(commands.some(([m,p]) => m === 'Input.insertText' && p.text === '直接输入'));
+  listeners.updated(7, { url: 'https://other.test/next' });
+  listeners.event({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'next', url: 'https://other.test/next' } }); await delay(20);
+  assert.equal((await rpc('status')).value.active, true); assert.equal(lastGate.enabled, true);
+  listeners.event({ tabId: 7 }, 'Page.windowOpen', { url: 'https://other.test/new' });
+  listeners.event({ tabId: 7 }, 'Page.fileChooserOpened', {}); await delay(20);
+  assert.equal((await rpc('status')).value.active, true);
+  assert.equal(commands.some(([m]) => m === 'Fetch.enable'), false);
   let unblock;
-  holdMetrics = () => new Promise(resolve => { unblock = resolve; });
-  await engine('input', { raw: JSON.stringify({ v: 1, seq: 2, generation, kind: 'pointer', phase: 'down', x: 0.5, y: 0.5, buttons: 1, clicks: 1 }) });
-  await engine('input', { raw: remoteText(3, generation, 'queued-and-revoked') });
-  const revoking = rpc('revoke'); await delay(1);
-  assert.equal(lastGate.enabled, false);
-  unblock({ cssVisualViewport: { clientWidth: 1000, clientHeight: 800 } });
-  assert.equal((await revoking).ok, true); holdMetrics = null;
-  await engine('input', { raw: remoteText(4, generation, 'stale') }); await delay(1);
-  assert.equal(commands.filter(([method]) => method === 'Input.insertText').length, 1);
-  assert.equal(commands.some(([method]) => method === 'Input.dispatchMouseEvent'), false);
-
-  let resolveTab;
-  holdTab = () => new Promise(resolve => { resolveTab = resolve; });
-  const granting = rpc('grant');
-  for (let i = 0; i < 10 && !resolveTab; i++) await delay(1);
-  assert.ok(resolveTab);
-  await rpc('revoke'); resolveTab(tab); await granting; holdTab = null;
-  assert.equal((await rpc('status')).value.control, false, 'late grant must not undo a newer revoke');
-  assert.equal(lastGate.enabled, false);
-  await rpc('stop');
-  assert.equal((await rpc('status')).value.active, false);
-  assert.ok(commands.some(([method]) => method === 'detach'));
-  assert.ok(!commands.some(([method]) => ['Page.navigate', 'Page.reload', 'Page.bringToFront', 'Runtime.evaluate'].includes(method)));
+  holdText = () => new Promise(resolve => { unblock = resolve; });
+  await send({ kind: 'text', text: 'in-flight' }); await delay(1);
+  await send({ kind: 'text', text: 'queued-after-stop' });
+  const stopped = rpc('stop'); await delay(1); unblock(); await stopped; holdText = null;
+  assert.equal(commands.some(([m,p]) => m === 'Input.insertText' && p.text === 'queued-after-stop'), false);
+  assert.ok(commands.some(([m]) => m === 'Emulation.clearDeviceMetricsOverride'));
+  assert.ok(commands.some(([m]) => m === 'detach'));
+  assert.equal(commands.some(([m]) => ['Page.bringToFront', 'Page.navigate', 'Page.reload', 'Browser.setWindowBounds'].includes(m)), false);
 });

@@ -27,8 +27,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     if let Ok(ttl) = env::var("SWM_SESSION_SECONDS") {
         let seconds: u64 = ttl.parse()?;
-        if !(60..=3600).contains(&seconds) {
-            return Err("SWM_SESSION_SECONDS must be between 60 and 3600".into());
+        if seconds != 0 && !(60..=604800).contains(&seconds) {
+            return Err(
+                "SWM_SESSION_SECONDS must be 0 (until stopped) or between 60 and 604800".into(),
+            );
         }
         config.ttl = Duration::from_secs(seconds);
     }
@@ -41,7 +43,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
             cleanup.expire_rooms().await;
         }
     });
-    println!("Share My Window 0.1.0 - {}", state.config.public_origin);
+    println!(
+        "Share My Window {} - {}",
+        env!("CARGO_PKG_VERSION"),
+        state.config.public_origin
+    );
     println!("Configured listener: {bind}");
     println!("Public address source: {}", network.origin_source);
     if cert.is_none() {

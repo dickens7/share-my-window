@@ -70,7 +70,7 @@ impl Config {
             authority: url[url::Position::BeforeHost..url::Position::AfterPort].to_string(),
             admin_token: admin,
             extension_id: None,
-            ttl: Duration::from_secs(900),
+            ttl: Duration::ZERO,
         })
     }
     fn extension_origin(&self, origin: &str) -> bool {
@@ -92,7 +92,7 @@ impl Config {
 struct Room {
     host_token: String,
     viewer_token: String,
-    expires: Instant,
+    expires: Option<Instant>,
     host: Option<mpsc::Sender<Value>>,
     viewer: Option<mpsc::Sender<Value>>,
     viewer_used: bool,
@@ -126,7 +126,7 @@ impl AppState {
             .lock()
             .await
             .iter()
-            .filter(|(_, r)| r.expires <= Instant::now())
+            .filter(|(_, r)| r.expires.is_some_and(|at| at <= Instant::now()))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
@@ -166,7 +166,7 @@ pub fn app(state: AppState) -> Router {
         )
         .route(
             "/health",
-            get(|| async { Json(json!({"ok":true,"version":"0.1.0"})) }),
+            get(|| async { Json(json!({"ok":true,"version":env!("CARGO_PKG_VERSION")})) }),
         )
         .route(
             "/api/rooms",
@@ -175,6 +175,15 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/rooms/{id}",
             delete(delete_room).options(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/direct-input.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/direct-input.js"),
+                )
+            }),
         )
         .route("/ws", get(upgrade))
         .route(
@@ -287,17 +296,21 @@ async fn create_room(State(state): State<AppState>, headers: HeaderMap) -> Respo
     let id = random_token();
     let host_token = random_token();
     let viewer_token = random_token();
-    let expires_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        + state.config.ttl.as_millis();
+    let expires_at = if state.config.ttl.is_zero() {
+        0
+    } else {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            + state.config.ttl.as_millis()
+    };
     rooms.insert(
         id.clone(),
         Room {
             host_token: host_token.clone(),
             viewer_token: viewer_token.clone(),
-            expires: Instant::now() + state.config.ttl,
+            expires: (!state.config.ttl.is_zero()).then(|| Instant::now() + state.config.ttl),
             host: None,
             viewer: None,
             viewer_used: false,
@@ -419,7 +432,10 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, origin: Option<Str
     let (tx, mut rx) = mpsc::channel::<Value>(64);
     let join_result = {
         let mut rooms = state.rooms.lock().await;
-        if let Some(room) = rooms.get_mut(&id).filter(|r| r.expires > Instant::now()) {
+        if let Some(room) = rooms
+            .get_mut(&id)
+            .filter(|r| r.expires.is_none_or(|at| at > Instant::now()))
+        {
             match role {
                 Role::Host if matches_secret(&token, &room.host_token) && room.host.is_none() => {
                     room.host = Some(tx.clone());
@@ -553,7 +569,7 @@ async fn dispatch(
     let mut rooms = state.rooms.lock().await;
     let room = rooms
         .get_mut(id)
-        .filter(|r| r.expires > Instant::now())
+        .filter(|r| r.expires.is_none_or(|at| at > Instant::now()))
         .ok_or("expired")?;
     match command {
         Client::Ping {} => own
@@ -658,6 +674,10 @@ mod tests {
             serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
                 .unwrap();
         assert_ne!(value["hostToken"], value["viewerToken"]);
+        assert_eq!(
+            value["expiresAt"], 0,
+            "sharing ends when the owner stops, not after fifteen minutes"
+        );
     }
     #[tokio::test]
     async fn hostile_origin_and_rebinding_host_are_rejected() {
@@ -682,7 +702,7 @@ mod tests {
     #[tokio::test]
     async fn expired_rooms_are_removed() {
         let mut cfg = config();
-        cfg.ttl = Duration::ZERO;
+        cfg.ttl = Duration::from_nanos(1);
         let state = AppState::new(cfg);
         let _ = app(state.clone())
             .oneshot(req("/api/rooms", Some(&"a".repeat(64))))
@@ -701,7 +721,7 @@ mod tests {
             Room {
                 host_token: random_token(),
                 viewer_token: random_token(),
-                expires: Instant::now() + Duration::from_secs(60),
+                expires: Some(Instant::now() + Duration::from_secs(60)),
                 host: Some(host.clone()),
                 viewer: Some(viewer.clone()),
                 viewer_used: true,

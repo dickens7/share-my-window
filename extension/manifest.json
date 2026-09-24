@@ -1,12 +1,29 @@
 {
   "manifest_version": 3,
   "name": "Share My Window - Original Tab",
-  "version": "0.1.0",
-  "description": "Share an existing signed-in tab with explicit approval and page-scoped remote input.",
+  "version": "0.2.0",
+  "description": "Share the original tab. Open the link to control it and type directly, with automatic window-sized rendering.",
   "minimum_chrome_version": "120",
-  "permissions": ["activeTab", "tabCapture", "debugger", "offscreen", "storage"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
-  "action": { "default_title": "Share My Window", "default_popup": "popup.html" },
-  "background": { "service_worker": "worker.js", "type": "module" },
-  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'" }
+  "permissions": [
+    "activeTab",
+    "tabCapture",
+    "debugger",
+    "offscreen",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_title": "Share My Window",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
 }
