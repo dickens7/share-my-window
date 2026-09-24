@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Share My Window</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+<header><span class="eyebrow">SHARE MY WINDOW</span><h1>共享当前标签页</h1></header>
+<p class="muted">保留原页面和登录状态。仅向可信的人共享；对方可能执行账号中的敏感操作。</p>
+<section id="setup">
+<label>配对服务<input id="server" type="url" value="http://127.0.0.1:8787" spellcheck="false"></label>
+<label>房主配置令牌<input id="admin" type="password" autocomplete="off" placeholder="从服务启动控制台复制"></label>
+<p class="muted">令牌只存浏览器会话内存，不加入邀请链接。局域网使用可信 HTTPS。</p>
+<button id="start" class="primary">共享这个原标签页</button>
+</section>
+<section id="session" hidden>
+<strong id="title"></strong><p id="origin" class="muted"></p>
+<p id="state" role="status"></p><p id="expires" class="muted"></p>
+<label>一次性邀请<input id="invite" readonly spellcheck="false"></label><button id="copy">复制邀请</button>
+<div id="pending" hidden><p id="guest"></p><p class="muted">显示名由对方自报，请通过已有联系渠道确认来人。</p><button id="approve" class="primary">批准观看（不授予控制）</button><button id="reject">拒绝并结束</button></div>
+<div id="permissions" hidden><button id="grant">授予页面控制</button><button id="revoke" hidden>撤销控制，保留观看</button></div>
+<button id="stop" class="danger">立即结束共享</button>
+</section>
+<p id="message" role="status" aria-live="polite"></p>
+<footer>不共享其他标签页、浏览器设置或桌面。新页面、文件选择或连接异常可能终止共享。</footer>
+<script type="module" src="popup.js"></script></body></html>

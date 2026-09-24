@@ -16,11 +16,13 @@
 - [x] 单元测试、HTTP/WS 测试和 fmt/clippy 检查后提交。
 
 ## M2：分享端扩展
-- [ ] MV3 popup、worker、offscreen document。
-- [ ] 用户主动捕获原 tab；WebRTC 视频发送和受限 DataChannel。
-- [ ] 默认仅观看；批准、授权控制、撤销、结束和断线失效。
-- [ ] 输入验证、generation、序号、限速、串行队列、导航边界。
-- [ ] 纯函数单元测试和语法检查后提交。
+- [x] MV3 popup、worker、offscreen document。
+- [x] 用户主动捕获原 tab；WebRTC 视频发送和受限 DataChannel。
+- [x] 默认仅观看；批准、授权控制、撤销、结束和断线失效。
+- [x] 输入验证、generation、序号、限速、串行队列、导航边界。
+- [x] 纯函数单元测试和语法检查后提交。
+
+M2 的 Chrome 调用目前由模拟 API 验证状态机；真实扩展捕获、Windows 焦点和最小化仍须实机验收。
 
 ## M3：接收端与可运行联调
 - [ ] 邀请页、观看画面、状态、连接/退出、远程操作开关。
