@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseInvite, videoPoint, wheelPixels, validGate } from '../web/viewer-core.js';
 test('invitation parsing pins origin and rejects duplicate or malformed secrets', () => {
-  const origin = 'http://127.0.0.1:8787';
+  const origin = 'http://127.0.0.1:18787';
   const fragment = `#room=${'a'.repeat(64)}&token=${'b'.repeat(64)}`;
   assert.equal(parseInvite(origin + '/' + fragment, origin).token, 'b'.repeat(64));
   for (const value of ['https://evil.test/' + fragment, origin + '/path' + fragment, origin + '/' + fragment + '&token=x', origin + '/#room=x&token=y']) {

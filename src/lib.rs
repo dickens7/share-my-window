@@ -55,6 +55,9 @@ impl Config {
                 "Public origin must be an HTTP(S) origin without a path, credentials or query",
             );
         }
+        if matches!(url.host_str(), Some("0.0.0.0" | "[::]")) {
+            return Err("Public origin must use a real address, not wildcard 0.0.0.0 or [::]");
+        }
         if url.scheme() == "http"
             && !["127.0.0.1", "localhost", "[::1]"].contains(&url.host_str().unwrap())
         {

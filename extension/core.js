@@ -11,6 +11,9 @@ export function serverOrigin(value) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
     throw new Error('服务地址必须是 HTTP(S) origin，不含路径、用户名或参数。');
   }
+  if (['0.0.0.0', '[::]'].includes(url.hostname)) {
+    throw new Error('0.0.0.0 是监听地址；请填写服务电脑的实际局域网 IP 或域名。');
+  }
   if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
     throw new Error('局域网共享必须使用可信 HTTPS；HTTP 只允许本机开发。');
   }

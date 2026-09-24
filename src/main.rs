@@ -1,25 +1,21 @@
 use share_my_window::{AppState, Config, app, random_token};
-use std::{env, error::Error, net::SocketAddr, time::Duration};
+use std::{env, error::Error, time::Duration};
+
+mod network;
+use network::NetworkConfig;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let bind: SocketAddr = env::var("SWM_BIND")
-        .unwrap_or_else(|_| "127.0.0.1:8787".into())
-        .parse()?;
     let cert = env::var("SWM_TLS_CERT").ok();
     let key = env::var("SWM_TLS_KEY").ok();
-    if cert.is_some() != key.is_some() {
-        return Err("SWM_TLS_CERT and SWM_TLS_KEY must be provided together".into());
-    }
-    if !bind.ip().is_loopback() && cert.is_none() {
-        return Err("Non-loopback listeners require TLS; do not expose plaintext signaling".into());
-    }
-    let default_origin = format!(
-        "{}://{}",
-        if cert.is_some() { "https" } else { "http" },
-        bind
-    );
-    let public_origin = env::var("SWM_PUBLIC_ORIGIN").unwrap_or(default_origin);
+    let network = NetworkConfig::resolve(
+        env::var("SWM_BIND").ok().as_deref(),
+        env::var("SWM_PUBLIC_ORIGIN").ok().as_deref(),
+        cert.as_deref(),
+        key.as_deref(),
+    )?;
+    let bind = network.bind;
+    let public_origin = network.public_origin;
     let generated = env::var("SWM_ADMIN_TOKEN").is_err();
     let admin = env::var("SWM_ADMIN_TOKEN").unwrap_or_else(|_| random_token());
     let mut config = Config::new(&public_origin, admin.clone())?;
@@ -36,9 +32,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         config.ttl = Duration::from_secs(seconds);
     }
-    if cert.is_some() && !config.public_origin.starts_with("https://") {
-        return Err("TLS requires an https SWM_PUBLIC_ORIGIN".into());
-    }
     let state = AppState::new(config);
     let cleanup = state.clone();
     tokio::spawn(async move {
@@ -49,6 +42,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     });
     println!("Share My Window 0.1.0 - {}", state.config.public_origin);
+    println!("Configured listener: {bind}");
     println!("Local console is trusted. Do not share the owner token with viewers.");
     if generated {
         println!("Owner setup token: {admin}");
