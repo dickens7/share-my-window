@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-09-30
+
+- Share multiple existing tabs simultaneously, with independent rooms, links, capture streams, input queues, viewport sizing, diagnostics and per-tab badges.
+- Scope the popup to the selected tab; list all active shares with separate copy-link and stop controls. An unshared tab remains unshared.
+- Reuse one offscreen document for multiple media sessions. Stopping or closing one source does not close the others; the last share releases the document.
+- Recover all saved tabs after worker restart, reject stale session actions and receiver input, and serialize startup/cleanup to protect concurrently starting tabs.
+- Serialize the complete image-clipboard write-and-paste transaction within an extension instance, canceling stale queued work. The OS clipboard remains shared with external applications and other browser instances.
+- Add worker, media and popup regressions plus a real dual-tab capture scenario, including background input, decoded-pixel identity, independent resizing/reconnect and selective teardown.
+
 ## 0.2.3 — 2026-09-29
 
 - Fix same-tab navigation between different sharing invitations on the same server: a new room/token fragment now replaces the current viewer connection instead of being ignored as a hash-only navigation.

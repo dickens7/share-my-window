@@ -9,7 +9,7 @@ Use Windows, Rust with `rustfmt` and `clippy`, Node.js 22 or later, and a curren
 ```powershell
 cargo build --locked
 node scripts/verify.mjs
-node scripts/verify.mjs --browser --tab-capture
+node scripts/verify.mjs --browser --tab-capture --multi-tab
 ```
 
 `verify` runs Rust tests, formatting, Clippy, JavaScript syntax checks, and Node tests. Browser checks create temporary, isolated profiles and fixture pages. They do not use your ordinary browser profile. Set `SWM_TEST_BROWSER` to the Chromium executable when auto-detection does not match your installation. The test scripts currently target Windows.

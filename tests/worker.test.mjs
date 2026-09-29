@@ -28,7 +28,7 @@ globalThis.fetch = async (_url, options) => options.method === 'DELETE' ? new Re
   inputProtocol: protocol, sessionProtocol: protocol === 2 ? 1 : 0,
 }), { status: 201 });
 await import('../extension/worker.js');
-const rpc = (command, extra = {}, engine = false) => new Promise(resolve => listener({ target: 'worker', command, ...extra }, { id, url: base + (engine ? 'offscreen.html' : 'popup.html') }, resolve));
+const rpc = (command, extra = {}, engine = false) => new Promise(resolve => listener({ target: 'worker', tabId: 7, sessionId: events.findLast(e => e.command === 'capture')?.sessionId, generation: lastGate?.generation, command, ...extra }, { id, url: base + (engine ? 'offscreen.html' : 'popup.html') }, resolve));
 after(async () => { await rpc('stop'); globalThis.fetch = oldFetch; delete globalThis.chrome; });
 test('worker automatically enables control, keeps navigation alive and restores viewport on stop', async () => {
   const result = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64), degradationPreference: 'maintain-framerate' });

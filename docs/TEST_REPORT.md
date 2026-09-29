@@ -1,5 +1,22 @@
 # 测试记录
 
+## 0.3.0 多标签页独立分享
+
+验证日期：2026-09-29 至 2026-09-30。Windows，真实 Chrome 153.0.8010.54；使用临时独立配置与随机端口，不替换日常浏览器配置或正在运行的服务。
+
+- 完整 `node scripts/verify.mjs --browser --tab-capture --multi-tab` 通过：Rust 14 项、Node 39 项、fmt、clippy、JavaScript 语法检查和 diff 检查通过。原有浏览器输入回归 16 组，以及单 tab 的重连、邀请切换、横竖/HiDPI、像素和点击回归继续通过。
+- 新增真实双 tab 场景在 headless、headed 及本机 LAN HTTP 地址下通过。A/B 的链接和媒体独立；A=1100×700、B=800×950，分别核对源页面和实际解码尺寸；前台保持 C，通过并行接收端输入和实际视频像素确认 A/B 不串台，C 的文本、尺寸保持不变。
+- 接收者 A 刷新时 B 的媒体流不替换；从 C 页列表结束 A 后，A 恢复原生视口，B 保持媒体、链接、视口和输入；关闭 B 只结束 B，最后一份分享释放 offscreen。弹窗测试覆盖当前 tab 作用域、列表定向停止、旧 sessionId 拒绝和重复复制按钮恢复。
+- 使用发布包 `dist/share-my-window-0.2.3-windows-x64-87921bf/share-my-window.exe` 在随机端口启动隔离实例，搭配 0.3.0 扩展重新运行双 tab 场景，全部通过。此改造兼容现有 0.2.3 服务，不必为试用多标签分享重启日常服务。
+- worker 测试覆盖并发启动只创建一个 offscreen、同 tab 重复启动拒绝、停止中保留占位、延迟 attach 后的取消清理、其他会话存活、全部存储 tab 恢复及旧接收者输入失效。媒体测试覆盖单独 recapture、独立输入路由和完整剪贴板事务顺序。
+- 剪贴板并发顺序通过模拟延迟粘贴的测试验证：B 不可在 A 完成页面粘贴前写入；结束的 B 排队图片不再写入。这不是两个实际 Windows 接收端同时粘贴不同图片的端到端验收，也不是系统剪贴板隔离；其他程序和浏览器实例仍可能干扰。
+
+发布前于 2026-09-30 再次执行 `node scripts/verify.mjs --browser --tab-capture --multi-tab --lan-http`，全量检查通过；独立目录 `target/release-v0.3.0` 的 `cargo build --release --locked` 通过。新增发布检查记录为 `.local/release-0.3.0-verify.log` 和 `.local/release-0.3.0-build.log`。
+
+此前执行记录在忽略目录 `.local/verify-multi-tab.log`、`.local/capture-headed-multi.json`、`.local/multi-tab-lan-final.log`、`.local/multi-tab-compat-0.2.3.log`。场景脚本为 `scripts/multi-tab-scenario.mjs`，入口为 `node scripts/extension-smoke.mjs --multi-tab`，可追加 `--headed` 或 `--lan-http`。
+
+本轮未验证两台独立物理机器、多浏览器配置之间的剪贴板竞争、Ant/Roxy 特定内核、最小化长期运行或 32 路视频容量。扩展和服务器的会话数量上限不是已验证的媒体性能承诺。同源账号和存储继续共用。
+
 ## 0.2.3 同标签页邀请切换与浏览器 UDP 防火墙排障
 
 日期：2026-09-29。Windows 开发测试环境；Rust/Cargo 1.94、Node 24、Chrome 153，并对 Ant Browser 1.8.0 / Chromium 148 做了现场连接诊断。

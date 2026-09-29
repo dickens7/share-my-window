@@ -3,6 +3,7 @@
 // is allowlisted to automate tabCapture invocation in headless Chrome. No normal
 // profile, account page, browser security flags or production manifest are changed.
 import assert from 'node:assert/strict';
+import { multiTabScenario } from './multi-tab-scenario.mjs';
 import {spawn} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm,cp,mkdir} from 'node:fs/promises';
 import {generateKeyPairSync,createHash} from 'node:crypto';
@@ -76,6 +77,9 @@ try {
  const endpoint=await waitFor(async()=>{const l=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split(/\r?\n/);return `ws://127.0.0.1:${l[0]}${l[1]}`;},'test browser');
  control=new CDP(await websocket(endpoint));report.browser=await control.command('Browser.getVersion');
  const {id}=await control.command('Extensions.loadUnpacked',{path:extension});
+ if(process.argv.includes('--multi-tab')) {
+   await multiTabScenario({control,attach,waitFor,origin,admin,id,check,report}); report.passed=true;
+ } else {
  const {targetId}=await control.command('Target.createTarget',{url:origin+'/test-page'});
  source=await attach(targetId);await waitFor(()=>source.evaluate("!!document.querySelector('#editor')"),'fixture');
  report.sourceBefore=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');
@@ -85,7 +89,11 @@ try {
  await control.command('Target.activateTarget',{targetId});
  const tab=await waitFor(async()=>(await control.command('Target.getTargets',{filter:[{type:'tab',exclude:false}]})).targetInfos.find(t=>t.url===origin+'/test-page'),'tab target');
  async function openPopup(){
-   let pt=(await control.command('Target.getTargets')).targetInfos.find(t=>t.url===`chrome-extension://${id}/popup.html`);
+   // The popup is scoped to the selected source tab, not the browser globally.
+   await control.command('Target.activateTarget',{targetId});
+   const previous=(await control.command('Target.getTargets')).targetInfos.find(t=>t.url===`chrome-extension://${id}/popup.html`);
+   if(previous) await control.command('Target.closeTarget',{targetId:previous.targetId});
+   let pt;
    if(!pt){
      await control.command('Extensions.triggerAction',{id,targetId:tab.targetId});
      pt=await waitFor(async()=>(await control.command('Target.getTargets')).targetInfos.find(t=>t.url===`chrome-extension://${id}/popup.html`),'extension popup');
@@ -179,5 +187,6 @@ try {
  report.windowAfter=(await control.command('Browser.getWindowForTarget',{targetId})).bounds;
  assert.deepEqual(report.windowAfter,report.windowBefore,'native source window must not be resized');
  report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');check('Host stop cleans capture tracks and restores the source viewport');report.passed=true;
+ }
 } catch(error){report.passed=false;report.error=error.stack;if(source)report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})').catch(()=>null);console.error('RESTORE',JSON.stringify({before:report.sourceBefore,after:report.sourceAfter}));process.exitCode=1;console.error('FAIL',error.stack);if(viewer){report.actual=await viewer.evaluate("({width:innerWidth,height:innerHeight,video:[document.querySelector('#video').videoWidth,document.querySelector('#video').videoHeight],notice:document.querySelector('#notice').textContent})").catch(()=>null);console.error('ACTUAL',JSON.stringify(report.actual));}}
-finally{alternateHost?.close();if(control){await control.command('Browser.close').catch(()=>{});control.ws.close();}if(browser?.pid)await new Promise(r=>spawn('taskkill',['/PID',String(browser.pid),'/T','/F'],{stdio:'ignore',windowsHide:true}).on('close',r));server?.kill();await delay(250);await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{});report.finishedAt=new Date().toISOString();await writeFile(`.local/capture-${report.mode}${lan?'-lan':''}.json`,JSON.stringify(report,null,2));}
+finally{alternateHost?.close();if(control){await control.command('Browser.close').catch(()=>{});control.ws.close();}if(browser?.pid)await new Promise(r=>spawn('taskkill',['/PID',String(browser.pid),'/T','/F'],{stdio:'ignore',windowsHide:true}).on('close',r));server?.kill();await delay(250);await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{});report.finishedAt=new Date().toISOString();await writeFile(`.local/capture-${report.mode}${lan?'-lan':''}${process.argv.includes('--multi-tab')?'-multi':''}.json`,JSON.stringify(report,null,2));}

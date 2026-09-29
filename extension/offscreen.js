@@ -1,6 +1,8 @@
 import { captureConstraints, stopCapture } from './capture.js';
 
-let active = null;
+const active = new Map();
+// The native clipboard is shared by all sessions in this extension instance.
+let clipboardChain = Promise.resolve();
 const workerUrl = chrome.runtime.getURL('worker.js');
 async function notify(s, command, extra = {}) {
   const response = await chrome.runtime.sendMessage({ target: 'worker', sessionId: s.id, command, ...extra });
@@ -8,7 +10,7 @@ async function notify(s, command, extra = {}) {
   return response.value;
 }
 function signal(s, message) {
-  if (s !== active || s.ws?.readyState !== WebSocket.OPEN) throw new Error('信令连接已断开。');
+  if (active.get(s.id) !== s || s.ws?.readyState !== WebSocket.OPEN) throw new Error('信令连接已断开。');
   s.ws.send(JSON.stringify(message));
 }
 function sendGate(s) {
@@ -33,7 +35,7 @@ function closePeer(s) {
 function end(s, reason, report = true) {
   if (!s || s.ended) return;
   s.ended = true;
-  if (active === s) active = null;
+  if (active.get(s.id) === s) active.delete(s.id);
   closePeer(s); stopCapture(s.media);
   clearInterval(s.ping); clearInterval(s.watchdog); clearTimeout(s.expiry);
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
@@ -41,18 +43,18 @@ function end(s, reason, report = true) {
   if (report) void notify(s, 'ended', { reason }).catch(() => {});
 }
 async function capture(message) {
-  if (active) throw new Error('已有媒体会话。');
+  if (typeof message.sessionId !== 'string' || !message.sessionId || active.has(message.sessionId)) throw new Error('无效或重复的媒体会话。');
   const allowed = ['balanced', 'maintain-framerate', 'maintain-resolution'];
   if (!allowed.includes(message.degradationPreference)) throw new Error('无效的视频质量策略。');
   const s = { id: message.sessionId, ended: false, gate: { type: 'gate', enabled: false, generation: 0 },
     degradationPreference: message.degradationPreference, peerGeneration: 0, signalChain: Promise.resolve(),
     inflight: 0, rateStart: performance.now(), rateCount: 0 };
-  active = s;
+  active.set(s.id, s);
   try {
     const width = Math.max(16, Math.min(8192, Math.round(message.width || 1280)));
     const height = Math.max(16, Math.min(8192, Math.round(message.height || 720)));
     const media = await navigator.mediaDevices.getUserMedia(captureConstraints(message.streamId, width, height));
-    if (active !== s) { media.getTracks().forEach(track => track.stop()); throw new Error('共享已取消。'); }
+    if (active.get(s.id) !== s) { media.getTracks().forEach(track => track.stop()); throw new Error('共享已取消。'); }
     s.media = media; s.captureSize = { width, height };
     for (const track of media.getVideoTracks()) {
       track.contentHint = 'detail';
@@ -80,7 +82,7 @@ async function applyVideoPreference(s) {
 async function resizeCapture(s, payload) {
   // Navigation callbacks can overlap the input queue. Serialize stream replacement.
   const operation = async () => {
-    if (s.ended || active !== s) return;
+    if (s.ended || active.get(s.id) !== s) return;
     const width = payload.pixelWidth, height = payload.pixelHeight;
     const track = s.media?.getVideoTracks()[0];
     if (track?.readyState !== 'live' || s.captureSize?.width !== width || s.captureSize?.height !== height) {
@@ -88,15 +90,15 @@ async function resizeCapture(s, payload) {
       // not the PeerConnection: the receiver retains the last frame while replacing.
       stopCapture(s.media);
       const streamId = await notify(s, 'capture-id');
-      if (s.ended || active !== s) return;
+      if (s.ended || active.get(s.id) !== s) return;
       const media = await navigator.mediaDevices.getUserMedia(captureConstraints(streamId, width, height));
-      if (s.ended || active !== s) { stopCapture(media); return; }
+      if (s.ended || active.get(s.id) !== s) { stopCapture(media); return; }
       const replacement = media.getVideoTracks()[0];
       replacement.contentHint = 'detail';
       replacement.onended = () => end(s, '标签页捕获已停止。');
       try { if (s.sender) await s.sender.replaceTrack(replacement); }
       catch (error) { stopCapture(media); throw error; }
-      if (s.ended || active !== s) { stopCapture(media); return; }
+      if (s.ended || active.get(s.id) !== s) { stopCapture(media); return; }
       s.media = media; s.captureSize = { width, height };
       await applyVideoPreference(s);
     }
@@ -107,7 +109,7 @@ async function resizeCapture(s, payload) {
   return s.resizeChain;
 }
 async function sampleStats(s, generation) {
-  if (active !== s || s.peerGeneration !== generation || !s.pc?.getStats) return;
+  if (active.get(s.id) !== s || s.peerGeneration !== generation || !s.pc?.getStats) return;
   try {
     const report = await s.pc.getStats();
     const values = [...report.values()];
@@ -169,23 +171,34 @@ async function clipboardDib(blob) {
     return dib;
   } finally { bitmap.close?.(); }
 }
-async function writeClipboardImage(s, transfer) {
-  if (!s.server || !s.room?.room || !s.room?.hostToken) throw new Error('分享会话尚未准备好。');
-  const dib = await clipboardDib(new Blob(transfer.chunks, { type: transfer.mime }));
-  const response = await fetch(`${s.server}/api/rooms/${s.room.room}/clipboard`, {
-    method: 'POST', credentials: 'omit', cache: 'no-store',
-    headers: { Authorization: `Bearer ${s.room.hostToken}`, 'Content-Type': 'application/x-windows-dib' },
-    body: dib, signal: AbortSignal.timeout(8000),
-  });
-  if (!response.ok) throw new Error(response.status === 501 ? '服务端平台不支持图片剪贴板。' : `写入分享端剪贴板失败（HTTP ${response.status}）。`);
-  await notify(s, 'clipboard-paste');
-  sendFeedback(s, { type: 'notice', text: '图片已粘贴到共享页面。' });
+function writeClipboardImage(s, transfer, peerGeneration) {
+  const generation = s.gate.generation;
+  const valid = () => {
+    if (active.get(s.id) !== s || s.peerGeneration !== peerGeneration || !s.gate.enabled || s.gate.generation !== generation) {
+      throw new Error('图片粘贴的接收会话已失效。');
+    }
+  };
+  const operation = async () => {
+    valid();
+    if (!s.server || !s.room?.room || !s.room?.hostToken) throw new Error('分享会话尚未准备好。');
+    const dib = await clipboardDib(new Blob(transfer.chunks, { type: transfer.mime })); valid();
+    const response = await fetch(`${s.server}/api/rooms/${s.room.room}/clipboard`, {
+      method: 'POST', credentials: 'omit', cache: 'no-store',
+      headers: { Authorization: `Bearer ${s.room.hostToken}`, 'Content-Type': 'application/x-windows-dib' },
+      body: dib, signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) throw new Error(response.status === 501 ? '服务端平台不支持图片剪贴板。' : `写入分享端剪贴板失败（HTTP ${response.status}）。`);
+    valid(); await notify(s, 'clipboard-paste', { generation });
+    sendFeedback(s, { type: 'notice', text: '图片已粘贴到共享页面。' });
+  };
+  const task = clipboardChain.catch(() => {}).then(operation);
+  clipboardChain = task.catch(() => {}); return task;
 }
 function setupClipboardChannel(s, channel, generation) {
   channel.binaryType = 'arraybuffer'; let transfer = null; let chain = Promise.resolve();
   channel.onmessage = event => {
     chain = chain.then(async () => {
-      if (active !== s || s.peerGeneration !== generation) return;
+      if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
       if (typeof event.data === 'string') {
         if (event.data.length > 1024) throw new Error('剪贴板消息无效。');
         const message = JSON.parse(event.data);
@@ -195,7 +208,7 @@ function setupClipboardChannel(s, channel, generation) {
           transfer = { id: message.id, mime: message.mime, size: message.size, received: 0, chunks: [] };
         } else if (message.type === 'clipboard-end') {
           if (!transfer || message.id !== transfer.id || transfer.received !== transfer.size) throw new Error('剪贴板图片不完整。');
-          const complete = transfer; transfer = null; await writeClipboardImage(s, complete);
+          const complete = transfer; transfer = null; await writeClipboardImage(s, complete, generation);
         } else throw new Error('未知剪贴板消息。');
       } else {
         if (!transfer || !(event.data instanceof ArrayBuffer) || event.data.byteLength > 65536
@@ -208,21 +221,22 @@ function setupClipboardChannel(s, channel, generation) {
   };
 }
 async function peerLost(s, generation, reason) {
-  if (active !== s || s.peerGeneration !== generation) return;
+  if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
   closePeer(s);
   await notify(s, 'waiting', { reason }).catch(() => end(s, '控制器不可用。'));
 }
 async function startPeer(s) {
+  if (active.get(s.id) !== s || s.ended) return;
   closePeer(s);
   const generation = s.peerGeneration, pc = new RTCPeerConnection({ iceServers: [] });
   s.pc = pc; s.pendingIce = [];
   pc.onicecandidate = event => {
-    if (active !== s || s.peerGeneration !== generation) return;
+    if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
     try { signal(s, { type: 'signal', kind: 'ice', value: event.candidate?.toJSON() || null }); }
     catch (error) { end(s, error.message); }
   };
   pc.onconnectionstatechange = () => {
-    if (active !== s || s.peerGeneration !== generation) return;
+    if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
     if (pc.connectionState === 'connected') {
       clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); startStats(s, generation);
       void notify(s, 'connected').catch(() => end(s, '控制器不可用。'));
@@ -239,7 +253,7 @@ async function startPeer(s) {
   channel.onclose = () => void peerLost(s, generation, '控制通道已关闭。');
   channel.onerror = () => void peerLost(s, generation, '控制通道出错。');
   channel.onmessage = event => {
-    if (!s.gate.enabled || active !== s || s.peerGeneration !== generation) return;
+    if (!s.gate.enabled || active.get(s.id) !== s || s.peerGeneration !== generation) return;
     if (typeof event.data !== 'string' || event.data.length > 131072) { void peerLost(s, generation, '输入消息无效。'); return; }
     const now = performance.now();
     if (now - s.rateStart > 1000) { s.rateStart = now; s.rateCount = 0; }
@@ -250,10 +264,10 @@ async function startPeer(s) {
   s.negotiationTimer = setTimeout(() => void peerLost(s, generation, '局域网点对点连接超时。'), 25000);
   await pc.setLocalDescription(await pc.createOffer());
   await applyVideoPreference(s);
-  if (active === s && s.peerGeneration === generation) signal(s, { type: 'signal', kind: 'offer', value: pc.localDescription.toJSON() });
+  if (active.get(s.id) === s && s.peerGeneration === generation) signal(s, { type: 'signal', kind: 'offer', value: pc.localDescription.toJSON() });
 }
 async function onSignal(s, message) {
-  if (active !== s) return;
+  if (active.get(s.id) !== s) return;
   switch (message.type) {
     case 'pending':
       await notify(s, 'pending'); closePeer(s); signal(s, { type: 'approve' }); break;
@@ -286,6 +300,7 @@ function connect(s, message) {
     let joined = false;
     s.ws.onopen = () => signal(s, { type: 'join', role: 'host', room: message.room.room, token: message.room.hostToken, name: '' });
     s.ws.onmessage = event => {
+      if (active.get(s.id) !== s || s.ended) return;
       let incoming;
       try { incoming = JSON.parse(event.data); } catch { end(s, '无效信令。'); return; }
       if (incoming.type === 'joined') {
@@ -303,8 +318,8 @@ function connect(s, message) {
 async function handle(message, sender) {
   if (sender.id !== chrome.runtime.id || sender.tab || sender.url && sender.url !== workerUrl) throw new Error('拒绝非控制器消息。');
   if (message.command === 'capture') return capture(message);
-  const s = active;
-  if (!s || s.id !== message.sessionId) {
+  const s = active.get(message.sessionId);
+  if (!s || s.ended) {
     if (message.command === 'stop') return;
     throw new Error('媒体会话已失效。');
   }

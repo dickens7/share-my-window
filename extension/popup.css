@@ -11,3 +11,11 @@ button.danger { display: block; width: 100%; color: #ffb7b7; margin-top: 18px; b
 button:disabled { opacity: .45; cursor: wait; } [hidden] { display: none !important; }
 #message { color: #ffd59e; white-space: pre-wrap; } #title, #origin { overflow-wrap: anywhere; }
 #pending { background: #1e293b; padding: 12px; margin-top: 12px; border-radius: 8px; }
+#current-tab { overflow-wrap: anywhere; max-height: 3.1em; overflow: hidden; }
+#sharing { border-top: 1px solid #334155; margin-top: 18px; padding-top: 12px; }
+#sharing h2 { font-size: 14px; margin: 0 0 8px; }
+#sharing-list { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+#sharing-list li { margin: 0 0 8px; padding: 10px; background: #1e293b; border-radius: 7px; }
+#sharing-list strong, #sharing-list span { display: block; overflow-wrap: anywhere; }
+#sharing-list strong { max-height: 3.1em; overflow: hidden; }
+#sharing-list button { font-size: 12px; padding: 5px 10px; }

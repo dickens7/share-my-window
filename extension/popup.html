@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Share My Window</title><link rel="stylesheet" href="popup.css"></head>
 <body>
-<header><span class="eyebrow">SHARE MY WINDOW</span><h1>分享当前页面</h1></header>
+<header><span class="eyebrow">SHARE MY WINDOW</span><h1>分享当前标签页</h1><p id="current-tab" class="muted"></p></header>
 <section id="setup">
 <label>配对服务<input id="server" type="url" placeholder="http://192.168.1.20:18787" spellcheck="false"></label>
 <label>连接令牌<input id="admin" type="password" autocomplete="off" placeholder="从服务控制台复制"></label>
@@ -19,6 +19,11 @@
 <button id="copy" class="primary">复制链接</button>
 <p class="muted">对方打开链接即可操作，点击画面直接输入。</p>
 <button id="stop" class="danger">结束分享</button>
+</section>
+<section id="sharing" hidden aria-labelledby="sharing-heading">
+<h2 id="sharing-heading">正在分享 <span id="sharing-count">0</span> 个标签页</h2>
+<ul id="sharing-list"></ul>
+<p class="muted">每页独立链接、独立结束；未选择的标签页不会分享。</p>
 </section>
 <p id="message" role="status" aria-live="polite"></p>
 <script type="module" src="popup.js"></script></body></html>
