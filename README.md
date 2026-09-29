@@ -9,8 +9,9 @@
 ## 体验
 
 - **打开链接就能操作**：没有申请观看、批准控制或接管开关。
-- **直接在画面中输入**：英文、中文组合输入、Enter、快捷键和纯文本复制粘贴；没有独立的文字提交框。
-- **画面跟随接收窗口**：横屏、竖屏和高 DPI 的页面布局与视频尺寸自动同步，不靠拉伸或裁切填满。
+- **直接在画面中输入**：英文、中文组合输入、Enter、快捷键、纯文本和 PNG/JPEG/WebP 图片粘贴；没有独立的文字提交框。
+- **分享期间链接可重复使用**：接收页刷新或重新打开同一链接即可重连；同一时刻只保留一个接收端，新连接会替换旧连接。
+- **画面跟随接收窗口**：横屏、竖屏和高 DPI 的页面布局与视频尺寸自动同步，并可在开始分享时选择平衡、流畅优先或清晰优先。
 - **保留原标签页**：使用现有页面和会话，正常页面跳转继续共享；结束时恢复页面视口。
 - **局域网开箱即用**：Rust 单一 EXE + 分享端扩展；接收端只需浏览器。默认 HTTP，TLS 可选。
 
@@ -59,15 +60,16 @@ cargo build --release --locked
 ```powershell
 node scripts/verify.mjs                          # Rust / Node / 配置与脚本检查
 node scripts/verify.mjs --browser --tab-capture  # 加入真实浏览器与扩展回归
+node scripts/extension-smoke.mjs --headed       # 有界面 Chrome：含真实 Windows 图片剪贴板
 node scripts/extension-smoke.mjs --lan-http      # 非 localhost 的 HTTP 扩展链路
 node scripts/package.mjs                        # Windows EXE、扩展和文档 ZIP
 ```
 
 ## 架构与适用范围
 
-原标签页 → MV3 扩展（tabCapture + 页面级输入）→ WebRTC 视频 / DataChannel → 接收网页。Rust 服务负责链接、配对信令和内嵌的接收网页；媒体不经服务端转发。
+原标签页 → MV3 扩展（tabCapture + 页面级输入）→ WebRTC 视频 / DataChannel → 接收网页。Rust 服务负责链接、配对信令、内嵌接收页，以及 Windows 主机上的受限图片剪贴板写入；视频媒体不经服务端转发。
 
-当前为 **0.2.1 开发原型**：一个原标签页、一个接收者。新标签页、任意 Windows 应用、音频、远端文件上传和原生浏览器菜单尚未支持。完整测试范围见 [测试报告](docs/TEST_REPORT.md)；不要把普通 Chrome 的结果等同于所有 RoxyBrowser 内核、复杂编辑器或原生 Windows 输入法都已验证。
+当前版本 **0.2.2**：一个原标签页、同一时刻一个接收者；分享链接在分享结束前可用于刷新和重连，新接收端会替换旧连接。新标签页、任意 Windows 应用、音频、远端文件上传和原生浏览器菜单尚未支持。图片粘贴会临时写入分享电脑的系统剪贴板，当前不会恢复之前的剪贴板内容。完整测试范围见 [测试报告](docs/TEST_REPORT.md)；不要把普通 Chrome 的结果等同于所有 RoxyBrowser 内核、复杂编辑器或原生 Windows 输入法都已验证。
 
 页面视口同步会改变原网页布局，但实现不调用系统键鼠注入或移动分享者的操作系统窗口。拿到链接的人可操作这个已登录页面；HTTP 不加密网页与信令，因此应在自己信任的网络和接收者之间使用。
 

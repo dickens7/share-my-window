@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseInvite, videoPoint, wheelPixels, validGate } from '../web/viewer-core.js';
+import { parseInvite, randomTransferId, videoPoint, wheelPixels, validGate } from '../web/viewer-core.js';
 test('invitation parsing pins origin and rejects duplicate or malformed secrets', () => {
   const origin = 'http://127.0.0.1:18787';
   const fragment = `#room=${'a'.repeat(64)}&token=${'b'.repeat(64)}`;
@@ -28,4 +28,10 @@ test('receiver recognizes the automatic connection-ready schema', () => {
   assert.ok(validGate({ type: 'gate', enabled: true, generation: 2 }));
   assert.equal(validGate({ type: 'gate', enabled: true, generation: 0 }), false);
   assert.equal(validGate({ type: 'gate', enabled: true, generation: 1, script: 'x' }), false);
+});
+test('clipboard transfer ids work without crypto.randomUUID on LAN HTTP', () => {
+  let next = 0;
+  const cryptoApi = { getRandomValues(bytes) { for (let i = 0; i < bytes.length; i++) bytes[i] = next++; return bytes; } };
+  assert.equal(randomTransferId(cryptoApi), '000102030405060708090a0b0c0d0e0f');
+  assert.throws(() => randomTransferId({}), /安全随机数/);
 });

@@ -5,7 +5,7 @@
 ## 组件
 
 原标签页 -> 分享端 MV3 扩展 -> WebRTC 视频 / DataChannel -> 全窗口接收页。
-Rust Tokio/Axum 服务负责配对信令、连接标识和嵌入的接收端静态资源；默认 HTTP `0.0.0.0:18787`，TLS 可选。浏览器扩展与接收端均为原生 JavaScript ES modules。
+Rust Tokio/Axum 服务负责配对信令、连接标识、嵌入的接收端静态资源，以及 Windows 主机上的受限图片剪贴板写入；默认 HTTP `0.0.0.0:18787`，TLS 可选。视频媒体仍然只走 WebRTC 点对点，不经 Rust 转发。浏览器扩展与接收端均为原生 JavaScript ES modules。
 
 扩展 popup 只负责初次服务配置、开始分享、复制链接与结束。worker 绑定原 tabId，offscreen 消费 tabCapture 媒体流并维持连接；PageController 负责页面输入、视口、光标及文本选区反馈。接收端不运行原网站，不导出或迁移原浏览器状态。
 
@@ -15,13 +15,13 @@ IDLE -> CAPTURING -> WAITING -> CONNECTING -> CONNECTED -> ENDED。
 
 接收者打开带邀请片段的链接便自动加入；offscreen 自动响应现有信令 pending/approve 握手，worker 在媒体通道建立前标记当前连接可输入。协议握手不是用户审批，没有观看/控制分级和额外开关。
 
-默认 expiresAt=0，即没有按时长结束。用户显式设置 SWM_SESSION_SECONDS 时才采用有限期限。停止、关闭原标签页、调试器脱离或网络断开清理连接。旧会话的排队输入不能在下一会话执行，失焦会释放按键，但不会要求用户重新启用控制。
+默认 expiresAt=0，即没有按时长结束。用户显式设置 SWM_SESSION_SECONDS 时才采用有限期限。Room 与当前 viewer 的 PeerConnection 分离：viewer 刷新、离开或断线只清理当前 Peer，分享继续等待；同一链接的新 viewer 会替换旧 viewer。停止分享、关闭原标签页、host 调试器脱离或 host 信令断开才清理整个 Room。每次重连都会切换输入 generation，旧连接排队输入不能在新连接执行。
 
 ## 画面与尺寸
 
 接收端 ResizeObserver 观察整个窗口内容区，DPR 变化也会重新协商。通过控制通道发送 CSS width/height 与 DPR；PageController 使用 Emulation.setDeviceMetricsOverride 更新原页面布局及物理渲染尺度。不会调用 Browser.setWindowBounds、Page.bringToFront、SendInput，也不重新加载原页面。
 
-0.2.1 的 offscreen 在实际尺寸变化时结束旧捕获轨道，由 worker 获取原 tabId 的新 streamId，以 minWidth=maxWidth、minHeight=maxHeight 的明确物理尺寸重新 getUserMedia，再通过 sender.replaceTrack 保留现有 PeerConnection/DataChannel。相同尺寸不重建，操作串行并处理结束/取消；不刷新页面、不重新登录。旧版理想尺寸 applyConstraints 路径在真实 tabCapture 中会报告正确 settings 却输出宽高颠倒的帧，因此不再采用。sender 使用 detail 内容提示、maintain-resolution、scaleResolutionDownBy=1 与最高 60fps 提示。帧率/编码结果最终受浏览器、页面变化和网络影响，并非保证恒定 60fps。原页面视口结束时通过 clearDeviceMetricsOverride 恢复。
+0.2.1 的 offscreen 在实际尺寸变化时结束旧捕获轨道，由 worker 获取原 tabId 的新 streamId，以 minWidth=maxWidth、minHeight=maxHeight 的明确物理尺寸重新 getUserMedia，再通过 sender.replaceTrack 保留现有 PeerConnection/DataChannel。相同尺寸不重建，操作串行并处理结束/取消；接收窗口 resize 额外做短暂 debounce，减少拖动过程中的连续重采集。sender 使用 detail 内容提示、scaleResolutionDownBy=1 与最高 60fps 提示；开始分享时可选 balanced、maintain-framerate 或 maintain-resolution。连接建立后定期读取 WebRTC stats，在 popup 显示发送 FPS、码率、RTT、codec 和 qualityLimitationReason，供后续 codec/码率调优。
 
 视频使用 object-fit:contain。在捕获变化尚未到达时保持比例且不裁切，坐标按实际视频矩形换算；完成同步后画面比例与接收窗口一致。很大的画布保持 CSS 几何不变，但设备缩放最多按 8K 单边/32M 像素渲染面限制。实际采集分辨率回传并显示在浮动条。
 
@@ -29,7 +29,7 @@ IDLE -> CAPTURING -> WAITING -> CONNECTING -> CONNECTED -> ENDED。
 
 接收端在画面点击点附近放置没有可见边框、文本和光标的原生输入接收器，以承接浏览器与操作系统 IME 的正常事件。这不是让用户另填一个框：用户只点击远端网页里的输入位置。
 
-keydown/keyup 传递页面按键与 modifiers；普通 beforeinput/input 传递最终字符；compositionupdate 通过 Input.imeSetComposition 实时更新原页面组合文本，compositionend 通过 Input.insertText 完成提交，并去重后续 input。粘贴由本机 paste 的 text/plain 产生，按 Unicode 边界分段，不读取分享者系统剪贴板。原页面选择文本经固定脚本反馈，供接收端 copy/cut 事件使用。
+keydown/keyup 传递页面按键与 modifiers；普通 beforeinput/input 传递最终字符；compositionupdate 通过 Input.imeSetComposition 实时更新原页面组合文本，compositionend 通过 Input.insertText 完成提交，并去重后续 input。纯文本粘贴继续直接使用 Input.insertText。PNG/JPEG/WebP 图片通过独立 clipboard DataChannel 分块发送，offscreen 解码并转换为受限的 32-bit Windows DIB，再使用当前房间 hostToken 调用本机 Rust 服务的剪贴板端点；服务端校验房间仍有已批准的当前 viewer 后才写入 Windows Clipboard，随后 PageController 通过 CDP Paste 命令把内容交给原页面。这样大图片不会阻塞 control DataChannel，也不需要扩展申请系统剪贴板读取权限。当前不会读取或恢复分享电脑原来的剪贴板内容。
 
 鼠标三键、拖动和滚轮携带按钮状态、修饰键与归一化坐标。仅合并连续的移动/尺寸消息，不越过点击或文字。CSS 视口查询缓存避免每个鼠标移动都等待额外 CDP 往返。窗口失焦与结束时统一释放按键，避免卡住鼠标或 Ctrl。
 
@@ -41,7 +41,7 @@ keydown/keyup 传递页面按键与 modifiers；普通 beforeinput/input 传递�
 
 ## 兼容性与证据
 
-保留 getDisplayMedia 输入回归，同时新增真实 MV3 扩展的 chrome.tabCapture -> offscreen -> WebRTC 回归。测试接收视频的四角颜色与点击、横竖/DPR切换、直接输入和结束恢复；旧版本在同一回归中稳定失败。自动化只修改临时副本 manifest 的测试主机授权和生成的扩展标识，生产 JavaScript 不打补丁。RoxyBrowser、两台机器网络以及 Windows 原生输入法候选窗/前台焦点仍需分别验收。
+保留 getDisplayMedia 输入回归，同时使用真实 MV3 扩展覆盖 chrome.tabCapture -> offscreen -> WebRTC、刷新重连、同链接替换旧 viewer、横竖/DPR 切换、直接输入和结束恢复。Windows 图片剪贴板还使用一次性 headed Chrome profile 验证真实系统剪贴板与页面 paste 事件；headless Chrome 不执行这一类 OS Clipboard Paste，因此无界面回归只覆盖图片协议与 DIB 构造。自动化只修改临时副本 manifest 的测试主机授权和生成的扩展标识，生产 JavaScript 不打补丁。RoxyBrowser、两台机器网络以及 Windows 原生输入法候选窗仍需分别验收。
 
 ## 接口依据
 

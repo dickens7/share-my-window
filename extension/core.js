@@ -26,6 +26,11 @@ export function sameOrigin(value, origin) {
 }
 // Version 2 carries normal page input and automatic viewport negotiation.
 export const PROTOCOL_VERSION = 2;
+export const DEGRADATION_PREFERENCES = Object.freeze(['balanced', 'maintain-framerate', 'maintain-resolution']);
+export function degradationPreference(value) {
+  if (!DEGRADATION_PREFERENCES.includes(value)) throw new Error('无效的视频质量策略。');
+  return value;
+}
 export const modifiers = event => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
 const integer = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
 const textValue = (s, max = 16384) => typeof s === 'string' && s.length <= max && !s.includes('\0');

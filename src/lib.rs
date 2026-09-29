@@ -1,5 +1,6 @@
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{
         DefaultBodyLimit, Path, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
@@ -22,6 +23,7 @@ use tokio::sync::{Mutex, Semaphore, mpsc};
 
 const MAX_ROOMS: usize = 32;
 const MAX_MESSAGE: usize = 65_536;
+const MAX_CLIPBOARD_DIB: usize = 64 * 1024 * 1024 + 40;
 
 pub fn random_token() -> String {
     let mut bytes = [0u8; 32];
@@ -95,7 +97,6 @@ struct Room {
     expires: Option<Instant>,
     host: Option<mpsc::Sender<Value>>,
     viewer: Option<mpsc::Sender<Value>>,
-    viewer_used: bool,
     approved: bool,
 }
 #[derive(Clone)]
@@ -118,6 +119,37 @@ impl AppState {
             for peer in [room.host, room.viewer].into_iter().flatten() {
                 let _ = peer.try_send(event.clone());
             }
+        }
+    }
+    async fn disconnect_peer(&self, id: &str, role: Role, own: &mpsc::Sender<Value>, reason: &str) {
+        let host_should_close = {
+            let mut rooms = self.rooms.lock().await;
+            let Some(room) = rooms.get_mut(id) else {
+                return;
+            };
+            match role {
+                Role::Host => room
+                    .host
+                    .as_ref()
+                    .is_some_and(|peer| peer.same_channel(own)),
+                Role::Viewer => {
+                    if room
+                        .viewer
+                        .as_ref()
+                        .is_some_and(|peer| peer.same_channel(own))
+                    {
+                        room.viewer = None;
+                        room.approved = false;
+                        if let Some(host) = &room.host {
+                            let _ = host.try_send(json!({"type":"viewer_left","reason":reason}));
+                        }
+                    }
+                    false
+                }
+            }
+        };
+        if host_should_close {
+            self.close_room(id, reason).await;
         }
     }
     pub async fn expire_rooms(&self) {
@@ -175,6 +207,12 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/rooms/{id}",
             delete(delete_room).options(|| async { StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/api/rooms/{id}/clipboard",
+            post(write_clipboard)
+                .options(|| async { StatusCode::NO_CONTENT })
+                .layer(DefaultBodyLimit::max(MAX_CLIPBOARD_DIB)),
         )
         .route(
             "/direct-input.js",
@@ -313,7 +351,6 @@ async fn create_room(State(state): State<AppState>, headers: HeaderMap) -> Respo
             expires: (!state.config.ttl.is_zero()).then(|| Instant::now() + state.config.ttl),
             host: None,
             viewer: None,
-            viewer_used: false,
             approved: false,
         },
     );
@@ -321,7 +358,8 @@ async fn create_room(State(state): State<AppState>, headers: HeaderMap) -> Respo
         StatusCode::CREATED,
         Json(
             json!({"room":id, "hostToken":host_token, "viewerToken":viewer_token,
-        "expiresAt":expires_at, "publicOrigin":state.config.public_origin, "inputProtocol":2}),
+        "expiresAt":expires_at, "publicOrigin":state.config.public_origin, "inputProtocol":2,
+        "sessionProtocol":1}),
         ),
     )
         .into_response()
@@ -342,6 +380,153 @@ async fn delete_room(
     }
     state.close_room(&id, "owner-ended").await;
     StatusCode::NO_CONTENT
+}
+
+async fn write_clipboard(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    if headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        != Some("application/x-windows-dib")
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE;
+    }
+    let allowed = state.rooms.lock().await.get(&id).is_some_and(|room| {
+        room.approved
+            && room.host.is_some()
+            && room.viewer.is_some()
+            && matches_secret(bearer(&headers), &room.host_token)
+    });
+    if !allowed {
+        return StatusCode::UNAUTHORIZED;
+    }
+    #[cfg(windows)]
+    {
+        let data = body.to_vec();
+        return match tokio::task::spawn_blocking(move || native_clipboard::write_dib(&data)).await {
+            Ok(Ok(())) => StatusCode::NO_CONTENT,
+            Ok(Err(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = body;
+        StatusCode::NOT_IMPLEMENTED
+    }
+}
+
+#[cfg(windows)]
+mod native_clipboard {
+    use std::{ffi::c_void, ptr, thread, time::Duration};
+
+    const CF_DIB: u32 = 8;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const MAX_PIXELS: usize = 16 * 1024 * 1024;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(memory: *mut c_void) -> i32;
+        fn GlobalFree(memory: *mut c_void) -> *mut c_void;
+    }
+
+    fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
+        Some(u16::from_le_bytes(
+            data.get(offset..offset + 2)?.try_into().ok()?,
+        ))
+    }
+    fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
+        Some(u32::from_le_bytes(
+            data.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    }
+    fn i32_at(data: &[u8], offset: usize) -> Option<i32> {
+        Some(i32::from_le_bytes(
+            data.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    }
+    fn validate(data: &[u8]) -> Result<(), &'static str> {
+        if data.len() < 40 || u32_at(data, 0) != Some(40) {
+            return Err("invalid DIB header");
+        }
+        let width = i32_at(data, 4).ok_or("missing width")?;
+        let height = i32_at(data, 8).ok_or("missing height")?;
+        if width <= 0
+            || height <= 0
+            || u16_at(data, 12) != Some(1)
+            || u16_at(data, 14) != Some(32)
+            || u32_at(data, 16) != Some(0)
+        {
+            return Err("unsupported DIB layout");
+        }
+        let pixels = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+            .filter(|count| *count <= MAX_PIXELS)
+            .ok_or("DIB too large")?;
+        let image_bytes = pixels.checked_mul(4).ok_or("DIB too large")?;
+        if data.len() != 40 + image_bytes || u32_at(data, 20) != Some(image_bytes as u32) {
+            return Err("invalid DIB length");
+        }
+        Ok(())
+    }
+
+    pub fn write_dib(data: &[u8]) -> Result<(), &'static str> {
+        validate(data)?;
+        let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, data.len()) };
+        if memory.is_null() {
+            return Err("GlobalAlloc failed");
+        }
+        let target = unsafe { GlobalLock(memory) };
+        if target.is_null() {
+            unsafe { GlobalFree(memory) };
+            return Err("GlobalLock failed");
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(data.as_ptr(), target.cast::<u8>(), data.len());
+            GlobalUnlock(memory);
+        }
+
+        let mut opened = false;
+        for _ in 0..20 {
+            if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+                opened = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !opened {
+            unsafe { GlobalFree(memory) };
+            return Err("OpenClipboard failed");
+        }
+        if unsafe { EmptyClipboard() } == 0 {
+            unsafe {
+                CloseClipboard();
+                GlobalFree(memory);
+            }
+            return Err("EmptyClipboard failed");
+        }
+        let accepted = unsafe { SetClipboardData(CF_DIB, memory) };
+        unsafe { CloseClipboard() };
+        if accepted.is_null() {
+            unsafe { GlobalFree(memory) };
+            return Err("SetClipboardData failed");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -442,12 +627,12 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, origin: Option<Str
                     Ok(())
                 }
                 Role::Viewer
-                    if matches_secret(&token, &room.viewer_token)
-                        && !room.viewer_used
-                        && room.host.is_some() =>
+                    if matches_secret(&token, &room.viewer_token) && room.host.is_some() =>
                 {
-                    room.viewer_used = true;
-                    room.viewer = Some(tx.clone());
+                    if let Some(previous) = room.viewer.replace(tx.clone()) {
+                        let _ = previous.try_send(json!({"type":"closed","reason":"replaced"}));
+                    }
+                    room.approved = false;
                     let name = if name.trim().is_empty() {
                         "Guest"
                     } else {
@@ -478,7 +663,9 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, origin: Option<Str
         .await
         .is_err()
     {
-        state.close_room(&id, "peer-disconnected").await;
+        state
+            .disconnect_peer(&id, role, &tx, "peer-disconnected")
+            .await;
         return;
     }
     let (mut sink, mut stream) = socket.split();
@@ -502,18 +689,26 @@ async fn serve_socket(mut socket: WebSocket, state: AppState, origin: Option<Str
                 if budget_start.elapsed() >= Duration::from_secs(1) { budget_start = Instant::now(); messages = 0; }
                 messages += 1;
                 if messages > 100 { break; }
-                let result = match serde_json::from_str::<Client>(&text) {
-                    Ok(command) => dispatch(&state, &id, role, &tx, command).await,
-                    Err(_) => Err("invalid-message"),
+                let (result, ending) = match serde_json::from_str::<Client>(&text) {
+                    Ok(command) => {
+                        let ending = matches!(command, Client::End {});
+                        (dispatch(&state, &id, role, &tx, command).await, ending)
+                    }
+                    Err(_) => (Err("invalid-message"), false),
                 };
                 if let Err(code) = result {
                     let _ = sink.send(Message::Text(json!({"type":"error","code":code}).to_string().into())).await;
                     break;
                 }
+                if ending {
+                    break;
+                }
             }
         }
     }
-    state.close_room(&id, "peer-disconnected").await;
+    state
+        .disconnect_peer(&id, role, &tx, "peer-disconnected")
+        .await;
     let _ = sink.close().await;
 }
 fn signal_valid(role: Role, kind: &str, value: &Value) -> bool {
@@ -551,8 +746,8 @@ async fn dispatch(
     own: &mpsc::Sender<Value>,
     command: Client,
 ) -> Result<(), &'static str> {
-    if matches!(command, Client::End {})
-        || (role == Role::Host && matches!(command, Client::Reject {}))
+    if role == Role::Host
+        && (matches!(command, Client::End {}) || matches!(command, Client::Reject {}))
     {
         state
             .close_room(
@@ -564,6 +759,10 @@ async fn dispatch(
                 },
             )
             .await;
+        return Ok(());
+    }
+    if role == Role::Viewer && matches!(command, Client::End {}) {
+        state.disconnect_peer(id, role, own, "viewer-ended").await;
         return Ok(());
     }
     let mut rooms = state.rooms.lock().await;
@@ -581,6 +780,20 @@ async fn dispatch(
                 peer.try_send(json!({"type":"approved"}))
                     .map_err(|_| "slow-client")?;
             }
+            Ok(())
+        }
+        Client::Approve {} if role == Role::Host && room.viewer.is_some() && room.approved => {
+            // Viewer replacement and the host's automatic approval can cross in
+            // flight. Treat a duplicate approval as idempotent so that a stale
+            // handshake cannot tear down the long-lived host connection.
+            Ok(())
+        }
+        Client::Signal { kind, value }
+            if role == Role::Host && !room.approved && signal_valid(role, &kind, &value) =>
+        {
+            // A viewer can be replaced while the old PeerConnection still has
+            // a final ICE callback queued. Ignore that stale host signal rather
+            // than tearing down the long-lived share room.
             Ok(())
         }
         Client::Signal { kind, value } if room.approved && signal_valid(role, &kind, &value) => {
@@ -724,7 +937,6 @@ mod tests {
                 expires: Some(Instant::now() + Duration::from_secs(60)),
                 host: Some(host.clone()),
                 viewer: Some(viewer.clone()),
-                viewer_used: true,
                 approved: false,
             },
         );

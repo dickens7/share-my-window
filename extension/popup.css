@@ -4,7 +4,7 @@ h1 { font-size: 23px; margin: 4px 0 12px; }
 .eyebrow { color: #7bdcc9; letter-spacing: 2px; font-size: 10px; font-weight: 700; }
 .muted, footer { color: #aab8cc; font-size: 12px; } footer { border-top: 1px solid #334155; padding-top: 12px; margin-top: 20px; }
 label { display: block; margin: 14px 0 8px; font-weight: 600; }
-input { display: block; width: 100%; margin-top: 6px; padding: 10px; background: #1e293b; color: inherit; border: 1px solid #475569; border-radius: 7px; }
+input, select { display: block; width: 100%; margin-top: 6px; padding: 10px; background: #1e293b; color: inherit; border: 1px solid #475569; border-radius: 7px; }
 button { border: 1px solid #52647c; border-radius: 7px; padding: 9px 13px; background: #25344b; color: inherit; margin: 6px 4px 0 0; cursor: pointer; }
 button.primary { background: #7bdcc9; color: #102a2c; border-color: #7bdcc9; font-weight: 700; }
 button.danger { display: block; width: 100%; color: #ffb7b7; margin-top: 18px; border-color: #945252; }

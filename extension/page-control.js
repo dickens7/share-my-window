@@ -111,6 +111,13 @@ export class PageController {
     this.viewport = null;
     if (this.resize) await this.fit(this.resize, true).catch(() => {});
   }
+  async paste() {
+    if (this.closed || !this.alive()) return;
+    const base = { key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, modifiers: 2 };
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, commands: ['Paste'] });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+    await this.surface(true);
+  }
   async release() {
     for (const input of this.keys.values()) {
       const [method, params] = inputCommand({ ...input, phase: 'up', repeat: false, modifiers: 0 });

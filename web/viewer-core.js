@@ -33,3 +33,9 @@ export function validGate(message) {
     && message.generation >= 0 && (!message.enabled || message.generation > 0)
     && Object.keys(message).length === 3;
 }
+export function randomTransferId(cryptoApi = globalThis.crypto) {
+  if (!cryptoApi?.getRandomValues) throw new Error('当前浏览器不支持安全随机数。');
+  const bytes = new Uint8Array(16);
+  cryptoApi.getRandomValues(bytes);
+  return [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+}

@@ -14,21 +14,39 @@ function signal(s, message) {
 function sendGate(s) {
   if (s.channel?.readyState === 'open') s.channel.send(JSON.stringify(s.gate));
 }
+function closePeer(s) {
+  if (!s) return;
+  s.peerGeneration = (s.peerGeneration || 0) + 1;
+  clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); clearInterval(s.statsTimer);
+  s.negotiationTimer = null; s.disconnectTimer = null; s.statsTimer = null; s.statsPrevious = null; s.pendingIce = [];
+  for (const channel of [s.channel, s.clipboardChannel]) {
+    if (!channel) continue;
+    channel.onopen = channel.onclose = channel.onerror = channel.onmessage = null;
+    try { channel.close(); } catch {}
+  }
+  if (s.pc) {
+    s.pc.onicecandidate = s.pc.onconnectionstatechange = s.pc.ondatachannel = null;
+    try { s.pc.close(); } catch {}
+  }
+  s.channel = null; s.clipboardChannel = null; s.sender = null; s.pc = null;
+}
 function end(s, reason, report = true) {
   if (!s || s.ended) return;
   s.ended = true;
   if (active === s) active = null;
-  stopCapture(s.media);
-  clearInterval(s.ping); clearInterval(s.watchdog); clearTimeout(s.expiry); clearTimeout(s.negotiationTimer);
-  s.channel?.close(); s.pc?.close();
+  closePeer(s); stopCapture(s.media);
+  clearInterval(s.ping); clearInterval(s.watchdog); clearTimeout(s.expiry);
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
   s.ws?.close();
   if (report) void notify(s, 'ended', { reason }).catch(() => {});
 }
 async function capture(message) {
   if (active) throw new Error('已有媒体会话。');
+  const allowed = ['balanced', 'maintain-framerate', 'maintain-resolution'];
+  if (!allowed.includes(message.degradationPreference)) throw new Error('无效的视频质量策略。');
   const s = { id: message.sessionId, ended: false, gate: { type: 'gate', enabled: false, generation: 0 },
-    pendingIce: [], signalChain: Promise.resolve(), inflight: 0, rateStart: performance.now(), rateCount: 0 };
+    degradationPreference: message.degradationPreference, peerGeneration: 0, signalChain: Promise.resolve(),
+    inflight: 0, rateStart: performance.now(), rateCount: 0 };
   active = s;
   try {
     const width = Math.max(16, Math.min(8192, Math.round(message.width || 1280)));
@@ -50,10 +68,11 @@ async function capture(message) {
 function sendFeedback(s, payload) {
   if (s.channel?.readyState === 'open' && !s.ended) s.channel.send(JSON.stringify(payload));
 }
-async function preferDetail(s) {
+async function applyVideoPreference(s) {
   if (!s.sender) return;
   try {
-    const p = s.sender.getParameters(); p.degradationPreference = 'maintain-resolution';
+    const p = s.sender.getParameters(); p.degradationPreference = s.degradationPreference;
+    p.encodings ??= [{}];
     for (const encoding of p.encodings) { encoding.scaleResolutionDownBy = 1; encoding.maxFramerate = 60; }
     await s.sender.setParameters(p);
   } catch { /* Browser-specific encoder hints must not break the connection. */ }
@@ -79,7 +98,7 @@ async function resizeCapture(s, payload) {
       catch (error) { stopCapture(media); throw error; }
       if (s.ended || active !== s) { stopCapture(media); return; }
       s.media = media; s.captureSize = { width, height };
-      await preferDetail(s);
+      await applyVideoPreference(s);
     }
     const settings = s.media.getVideoTracks()[0].getSettings();
     sendFeedback(s, { ...payload, captureWidth: settings.width, captureHeight: settings.height });
@@ -87,44 +106,160 @@ async function resizeCapture(s, payload) {
   s.resizeChain = (s.resizeChain || Promise.resolve()).catch(() => {}).then(operation);
   return s.resizeChain;
 }
+async function sampleStats(s, generation) {
+  if (active !== s || s.peerGeneration !== generation || !s.pc?.getStats) return;
+  try {
+    const report = await s.pc.getStats();
+    const values = [...report.values()];
+    const outbound = values.find(x => x.type === 'outbound-rtp' && !x.isRemote && (x.kind === 'video' || x.mediaType === 'video'));
+    if (!outbound) return;
+    const transport = values.find(x => x.type === 'transport');
+    const pair = transport?.selectedCandidatePairId ? report.get(transport.selectedCandidatePairId)
+      : values.find(x => x.type === 'candidate-pair' && x.state === 'succeeded' && x.nominated);
+    const remote = values.find(x => x.type === 'remote-inbound-rtp' && (x.kind === 'video' || x.mediaType === 'video'));
+    const codec = outbound.codecId ? report.get(outbound.codecId) : null;
+    const now = performance.now(), previous = s.statsPrevious;
+    let bitrateMbps = null, fps = Number.isFinite(outbound.framesPerSecond) ? Math.round(outbound.framesPerSecond) : null;
+    if (previous && Number.isFinite(outbound.bytesSent) && now > previous.at) {
+      bitrateMbps = Math.round(((outbound.bytesSent - previous.bytesSent) * 8 / (now - previous.at) / 1000) * 10) / 10;
+      if (fps == null && Number.isFinite(outbound.framesEncoded) && Number.isFinite(previous.framesEncoded)) {
+        fps = Math.round((outbound.framesEncoded - previous.framesEncoded) * 1000 / (now - previous.at));
+      }
+    }
+    s.statsPrevious = { at: now, bytesSent: outbound.bytesSent || 0, framesEncoded: outbound.framesEncoded || 0 };
+    const rtt = pair?.currentRoundTripTime ?? remote?.roundTripTime;
+    await notify(s, 'stats', { stats: {
+      fps, bitrateMbps, rttMs: Number.isFinite(rtt) ? Math.round(rtt * 1000) : null,
+      qualityLimitationReason: outbound.qualityLimitationReason || 'none',
+      codec: codec?.mimeType?.replace(/^video\//, '') || '',
+      width: outbound.frameWidth || null, height: outbound.frameHeight || null,
+    } });
+  } catch { /* Stats are diagnostic only. */ }
+}
+function startStats(s, generation) {
+  clearInterval(s.statsTimer); s.statsPrevious = null;
+  void sampleStats(s, generation);
+  s.statsTimer = setInterval(() => void sampleStats(s, generation), 1500);
+}
+const MAX_CLIPBOARD_IMAGE = 16 * 1024 * 1024;
+const MAX_CLIPBOARD_PIXELS = 16 * 1024 * 1024;
+const CLIPBOARD_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+async function clipboardDib(blob) {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const { width, height } = bitmap, pixels = width * height;
+    if (!width || !height || !Number.isSafeInteger(pixels) || pixels > MAX_CLIPBOARD_PIXELS) {
+      throw new Error('剪贴板图片尺寸过大。');
+    }
+    const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true }); if (!ctx) throw new Error('无法处理剪贴板图片。');
+    ctx.drawImage(bitmap, 0, 0);
+    const rgba = ctx.getImageData(0, 0, width, height).data, imageBytes = pixels * 4;
+    const buffer = new ArrayBuffer(40 + imageBytes), view = new DataView(buffer), dib = new Uint8Array(buffer);
+    view.setUint32(0, 40, true); view.setInt32(4, width, true); view.setInt32(8, height, true);
+    view.setUint16(12, 1, true); view.setUint16(14, 32, true); view.setUint32(16, 0, true);
+    view.setUint32(20, imageBytes, true);
+    for (let y = 0; y < height; y++) {
+      const src = y * width * 4, dst = 40 + (height - 1 - y) * width * 4;
+      for (let x = 0; x < width; x++) {
+        const si = src + x * 4, di = dst + x * 4;
+        dib[di] = rgba[si + 2]; dib[di + 1] = rgba[si + 1]; dib[di + 2] = rgba[si]; dib[di + 3] = rgba[si + 3];
+      }
+    }
+    return dib;
+  } finally { bitmap.close?.(); }
+}
+async function writeClipboardImage(s, transfer) {
+  if (!s.server || !s.room?.room || !s.room?.hostToken) throw new Error('分享会话尚未准备好。');
+  const dib = await clipboardDib(new Blob(transfer.chunks, { type: transfer.mime }));
+  const response = await fetch(`${s.server}/api/rooms/${s.room.room}/clipboard`, {
+    method: 'POST', credentials: 'omit', cache: 'no-store',
+    headers: { Authorization: `Bearer ${s.room.hostToken}`, 'Content-Type': 'application/x-windows-dib' },
+    body: dib, signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error(response.status === 501 ? '服务端平台不支持图片剪贴板。' : `写入分享端剪贴板失败（HTTP ${response.status}）。`);
+  await notify(s, 'clipboard-paste');
+  sendFeedback(s, { type: 'notice', text: '图片已粘贴到共享页面。' });
+}
+function setupClipboardChannel(s, channel, generation) {
+  channel.binaryType = 'arraybuffer'; let transfer = null; let chain = Promise.resolve();
+  channel.onmessage = event => {
+    chain = chain.then(async () => {
+      if (active !== s || s.peerGeneration !== generation) return;
+      if (typeof event.data === 'string') {
+        if (event.data.length > 1024) throw new Error('剪贴板消息无效。');
+        const message = JSON.parse(event.data);
+        if (message.type === 'clipboard-start') {
+          if (transfer || typeof message.id !== 'string' || message.id.length > 80 || !CLIPBOARD_IMAGE_TYPES.has(message.mime)
+            || !Number.isInteger(message.size) || message.size <= 0 || message.size > MAX_CLIPBOARD_IMAGE) throw new Error('剪贴板图片无效或过大。');
+          transfer = { id: message.id, mime: message.mime, size: message.size, received: 0, chunks: [] };
+        } else if (message.type === 'clipboard-end') {
+          if (!transfer || message.id !== transfer.id || transfer.received !== transfer.size) throw new Error('剪贴板图片不完整。');
+          const complete = transfer; transfer = null; await writeClipboardImage(s, complete);
+        } else throw new Error('未知剪贴板消息。');
+      } else {
+        if (!transfer || !(event.data instanceof ArrayBuffer) || event.data.byteLength > 65536
+          || transfer.received + event.data.byteLength > transfer.size) throw new Error('剪贴板图片数据无效。');
+        transfer.received += event.data.byteLength; transfer.chunks.push(event.data);
+      }
+    }).catch(error => {
+      transfer = null; sendFeedback(s, { type: 'notice', text: error.message || '图片粘贴失败。' });
+    });
+  };
+}
+async function peerLost(s, generation, reason) {
+  if (active !== s || s.peerGeneration !== generation) return;
+  closePeer(s);
+  await notify(s, 'waiting', { reason }).catch(() => end(s, '控制器不可用。'));
+}
 async function startPeer(s) {
-  if (s.pc) throw new Error('重复媒体授权。');
-  const pc = new RTCPeerConnection({ iceServers: [] });
-  s.pc = pc;
+  closePeer(s);
+  const generation = s.peerGeneration, pc = new RTCPeerConnection({ iceServers: [] });
+  s.pc = pc; s.pendingIce = [];
   pc.onicecandidate = event => {
+    if (active !== s || s.peerGeneration !== generation) return;
     try { signal(s, { type: 'signal', kind: 'ice', value: event.candidate?.toJSON() || null }); }
     catch (error) { end(s, error.message); }
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'connected') { clearTimeout(s.negotiationTimer); void notify(s, 'connected').catch(() => end(s, '控制器不可用。')); }
-    if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) end(s, '连接已中断，请重新打开分享链接。');
+    if (active !== s || s.peerGeneration !== generation) return;
+    if (pc.connectionState === 'connected') {
+      clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); startStats(s, generation);
+      void notify(s, 'connected').catch(() => end(s, '控制器不可用。'));
+    } else if (pc.connectionState === 'disconnected') {
+      clearTimeout(s.disconnectTimer); s.disconnectTimer = setTimeout(() => void peerLost(s, generation, '连接暂时中断。'), 3000);
+    } else if (['failed', 'closed'].includes(pc.connectionState)) void peerLost(s, generation, '连接已中断。');
   };
-  pc.ondatachannel = event => { event.channel.close(); end(s, '拒绝未授权的数据通道。'); };
+  pc.ondatachannel = event => event.channel.close();
   for (const track of s.media.getVideoTracks()) s.sender = pc.addTrack(track, s.media);
   const channel = pc.createDataChannel('control', { ordered: true });
-  s.channel = channel;
-  channel.onopen = () => sendGate(s);
-  channel.onclose = () => end(s, '控制通道已关闭。');
-  channel.onerror = () => end(s, '控制通道出错。');
+  const clipboard = pc.createDataChannel('clipboard', { ordered: true });
+  s.channel = channel; s.clipboardChannel = clipboard; setupClipboardChannel(s, clipboard, generation);
+  channel.onopen = () => { if (s.peerGeneration === generation) sendGate(s); };
+  channel.onclose = () => void peerLost(s, generation, '控制通道已关闭。');
+  channel.onerror = () => void peerLost(s, generation, '控制通道出错。');
   channel.onmessage = event => {
-    if (!s.gate.enabled || active !== s) return;
-    if (typeof event.data !== 'string' || event.data.length > 131072) { end(s, '输入消息无效。'); return; }
+    if (!s.gate.enabled || active !== s || s.peerGeneration !== generation) return;
+    if (typeof event.data !== 'string' || event.data.length > 131072) { void peerLost(s, generation, '输入消息无效。'); return; }
     const now = performance.now();
     if (now - s.rateStart > 1000) { s.rateStart = now; s.rateCount = 0; }
-    if (++s.rateCount > 2000 || s.inflight >= 1024) { end(s, '输入速率超限。'); return; }
+    if (++s.rateCount > 2000 || s.inflight >= 1024) { void peerLost(s, generation, '输入速率超限。'); return; }
     s.inflight++;
     void notify(s, 'input', { raw: event.data }).catch(() => end(s, '输入控制器不可用。')).finally(() => s.inflight--);
   };
-  s.negotiationTimer = setTimeout(() => end(s, '局域网点对点连接超时，请检查网络和防火墙。'), 25000);
+  s.negotiationTimer = setTimeout(() => void peerLost(s, generation, '局域网点对点连接超时。'), 25000);
   await pc.setLocalDescription(await pc.createOffer());
-  await preferDetail(s);
-  signal(s, { type: 'signal', kind: 'offer', value: pc.localDescription.toJSON() });
+  await applyVideoPreference(s);
+  if (active === s && s.peerGeneration === generation) signal(s, { type: 'signal', kind: 'offer', value: pc.localDescription.toJSON() });
 }
 async function onSignal(s, message) {
   if (active !== s) return;
   switch (message.type) {
-    case 'pending': await notify(s, 'pending'); signal(s, { type: 'approve' }); break;
+    case 'pending':
+      await notify(s, 'pending'); closePeer(s); signal(s, { type: 'approve' }); break;
     case 'approved': await notify(s, 'approved'); await startPeer(s); break;
+    case 'viewer_left':
+      closePeer(s); await notify(s, 'waiting', { reason: message.reason || '接收端已断开。' }); break;
     case 'signal':
       if (message.kind === 'answer' && s.pc) {
         await s.pc.setRemoteDescription(message.value);
@@ -142,6 +277,7 @@ async function onSignal(s, message) {
 }
 function connect(s, message) {
   if (s.ws) throw new Error('重复信令连接。');
+  s.server = message.server; s.room = message.room;
   const url = new URL('/ws', message.server); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   s.ws = new WebSocket(url);
   if (message.room.expiresAt) s.expiry = setTimeout(() => end(s, '共享已结束。'), Math.max(1, message.room.expiresAt - Date.now()));

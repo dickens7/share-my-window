@@ -83,32 +83,41 @@ test('room creation needs an owner secret; unsafe origins are refused', async ()
   assert.equal((await fetch(origin + '/api/rooms', { method: 'POST' })).status, 401);
   assert.equal((await fetch(origin + '/api/rooms', { method: 'POST', headers: { Origin: 'https://evil.test', Authorization: `Bearer ${admin}` } })).status, 403);
 });
-test('viewer cannot self-approve; violation closes the session', async () => {
-  const { host, viewer } = await pair();
+test('viewer cannot self-approve; violation disconnects only that viewer', async () => {
+  const { r, host, viewer } = await pair();
   viewer.send({ type: 'approve' });
   assert.equal((await viewer.next('error')).code, 'forbidden-message');
-  assert.equal((await host.next('closed')).reason, 'peer-disconnected');
+  assert.equal((await host.next('viewer_left')).reason, 'peer-disconnected');
+  const next = await connect(r, 'viewer'); await next.next('joined'); await host.next('pending');
+  host.send({ type: 'end' }); await next.next('closed');
 });
-test('signaling before owner approval is rejected', async () => {
-  const { host, viewer } = await pair();
+test('signaling before owner approval disconnects the viewer but keeps the room reusable', async () => {
+  const { r, host, viewer } = await pair();
   viewer.send({ type: 'signal', kind: 'ice', value: null });
   assert.equal((await viewer.next('error')).code, 'forbidden-message');
-  await host.next('closed');
+  await host.next('viewer_left');
+  const next = await connect(r, 'viewer'); await next.next('joined'); await host.next('pending');
+  host.send({ type: 'end' }); await next.next('closed');
 });
-test('approved offer, answer and ICE relay; invitation cannot be reused', async () => {
+test('approved signaling works; the same invitation replaces the previous viewer and stays reusable', async () => {
   const { r, host, viewer } = await pair();
   host.send({ type: 'approve' }); await host.next('approved'); await viewer.next('approved');
   host.send({ type: 'signal', kind: 'offer', value: { type: 'offer', sdp: 'v=0' } });
   assert.equal((await viewer.next('signal')).kind, 'offer');
   viewer.send({ type: 'signal', kind: 'answer', value: { type: 'answer', sdp: 'v=0' } });
   assert.equal((await host.next('signal')).kind, 'answer');
-  viewer.send({ type: 'signal', kind: 'ice', value: null });
-  assert.equal((await host.next('signal')).kind, 'ice');
-  const duplicate = await connect(r, 'viewer');
-  assert.equal((await duplicate.next('error')).code, 'unauthorized-or-used');
+  const replacement = await connect(r, 'viewer'); await replacement.next('joined');
+  assert.equal((await viewer.next('closed')).reason, 'replaced');
+  await host.next('pending');
+  host.send({ type: 'signal', kind: 'ice', value: null }); // stale ICE from the replaced PeerConnection is ignored
+  host.send({ type: 'approve' }); await host.next('approved'); await replacement.next('approved');
+  host.send({ type: 'approve' }); // duplicate auto-approval during replacement is harmless
   host.send({ type: 'ping' }); await host.next('pong');
-  host.send({ type: 'end' });
-  await host.next('closed'); await viewer.next('closed');
+  replacement.send({ type: 'ping' }); await replacement.next('pong');
+  replacement.send({ type: 'end' }); await host.next('viewer_left');
+  const rejoined = await connect(r, 'viewer'); await rejoined.next('joined'); await host.next('pending');
+  host.send({ type: 'approve' }); await host.next('approved'); await rejoined.next('approved');
+  host.send({ type: 'end' }); await rejoined.next('closed');
   const replay = await connect(r, 'viewer');
   assert.equal((await replay.next('error')).code, 'unauthorized-or-expired');
 });

@@ -84,14 +84,38 @@ try {
  await source.evaluate(`(()=>{globalThis.originalFixture='unchanged';document.querySelector('#editor').value='';const colors=['rgb(230,40,40)','rgb(40,210,70)','rgb(40,80,230)','rgb(220,210,40)'];globalThis.cornerClicks=[];colors.forEach((color,i)=>{const e=document.createElement('button');e.id='corner-'+i;e.style.cssText='position:fixed;width:64px;height:64px;padding:0;border:0;border-radius:0;z-index:999999;background:'+color+';'+(i%2?'right:0':'left:0')+';'+(i<2?'top:0':'bottom:0');e.onclick=()=>cornerClicks.push(i);document.body.appendChild(e);});return true;})()`);
  await control.command('Target.activateTarget',{targetId});
  const tab=await waitFor(async()=>(await control.command('Target.getTargets',{filter:[{type:'tab',exclude:false}]})).targetInfos.find(t=>t.url===origin+'/test-page'),'tab target');
- await control.command('Extensions.triggerAction',{id,targetId:tab.targetId});
- const pt=await waitFor(async()=>(await control.command('Target.getTargets')).targetInfos.find(t=>t.url===`chrome-extension://${id}/popup.html`),'extension popup');
- popup=await attach(pt.targetId);await waitFor(()=>popup.evaluate("document.readyState==='complete'&&!!document.querySelector('#server')"),'popup ready');await delay(200);
- await popup.evaluate(`document.querySelector('#server').value=${JSON.stringify(origin)};document.querySelector('#admin').value=${JSON.stringify(admin)};document.querySelector('#start').click();true`);
+ async function openPopup(){
+   let pt=(await control.command('Target.getTargets')).targetInfos.find(t=>t.url===`chrome-extension://${id}/popup.html`);
+   if(!pt){
+     await control.command('Extensions.triggerAction',{id,targetId:tab.targetId});
+     pt=await waitFor(async()=>(await control.command('Target.getTargets')).targetInfos.find(t=>t.url===`chrome-extension://${id}/popup.html`),'extension popup');
+   }
+   const page=await attach(pt.targetId);await waitFor(()=>page.evaluate("document.readyState==='complete'&&!!document.querySelector('#server')"),'popup ready');await delay(200);return page;
+ }
+ popup=await openPopup();
+ await popup.evaluate(`document.querySelector('#server').value=${JSON.stringify(origin)};document.querySelector('#admin').value=${JSON.stringify(admin)};document.querySelector('#degradation').value='maintain-framerate';document.querySelector('#start').click();true`);
  const invite=await waitFor(()=>popup.evaluate("document.querySelector('#invite').value"),'share link');
+ await waitFor(()=>popup.evaluate("document.querySelector('#quality').textContent.includes('流畅优先')"),'selected video policy');
+ check('Selected degradation preference reaches the real share session');
  viewer=await control.page(invite);
  await waitFor(()=>viewer.evaluate("document.querySelector('#video').videoWidth>0 && document.querySelector('#placeholder').hidden"),'decoded production capture');
  check('Production extension shares a real existing tab with automatic receiver control');
+ await viewer.command('Page.reload',{ignoreCache:true});
+ await waitFor(()=>viewer.evaluate("document.querySelector('#video').videoWidth>0 && document.querySelector('#placeholder').hidden"),'receiver refresh reconnect');
+ check('Receiver refresh reconnects from session storage without a new link');
+ const previousViewer=viewer;
+ viewer=await control.page(invite);
+ await waitFor(()=>viewer.evaluate("document.querySelector('#video').videoWidth>0 && document.querySelector('#placeholder').hidden"),'replacement viewer capture');
+ await waitFor(()=>previousViewer.evaluate("document.querySelector('#video').srcObject===null"),'previous viewer replaced');
+ check('Opening the same link in a newer browser connection replaces the previous viewer');
+ await control.command('Target.closeTarget',{targetId:previousViewer.targetId}).catch(()=>{});
+ if(headed){
+   await source.evaluate(`(()=>{globalThis.imagePaste=null;document.addEventListener('paste',e=>{const item=[...e.clipboardData.items].find(x=>x.type.startsWith('image/'));if(item){const file=item.getAsFile();globalThis.imagePaste={type:item.type,size:file?.size||0};}},{capture:true});document.querySelector('#editor').focus();return true;})()`);
+   const png=[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,248,207,192,240,31,0,5,0,1,255,137,153,61,29,0,0,0,0,73,69,78,68,174,66,96,130];
+   await viewer.evaluate(`(()=>{const file=new File([Uint8Array.from(${JSON.stringify(png)})],'pixel.png',{type:'image/png'}),dt=new DataTransfer();dt.items.add(file);return document.querySelector('#keyboard-sink').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));})()`);
+   await waitFor(()=>source.evaluate("imagePaste?.type==='image/png'&&imagePaste.size>0"),'image clipboard paste',10000);
+   check('PNG clipboard image crosses the real DataChannel and reaches the source page paste event');
+ }
  if(lan){assert.equal(await viewer.evaluate('isSecureContext'),false);check('Production capture also works with a LAN HTTP receiver');}
  async function size(width,height,dpr){
    await viewer.command('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:dpr,mobile:false});
@@ -120,7 +144,14 @@ try {
  assert.equal(await source.evaluate('originalFixture'),'unchanged');check('Recapture keeps the document state and direct typing; no reload or reconnection');
  await delay(1900);const shot=await viewer.command('Page.captureScreenshot',{format:'png'});await writeFile(`.local/capture-fixed-${report.mode}${lan?'-lan':''}.png`,Buffer.from(shot.data,'base64'));
  await viewer.evaluate("document.querySelector('#leave').click();true");
- await waitFor(()=>viewer.evaluate("document.querySelector('#video').srcObject===null"),'media cleanup');
+ await waitFor(()=>viewer.evaluate("document.querySelector('#video').srcObject===null"),'viewer media cleanup');
+ popup=await openPopup();
+ await waitFor(()=>popup.evaluate("document.querySelector('#state').textContent.includes('等待')"),'host remains waiting after viewer leaves');
+ assert.equal(await source.evaluate('innerWidth'),1912);
+ assert.equal(await source.evaluate('innerHeight'),948);
+ check('Viewer disconnect leaves the share alive and waiting for the same link');
+ await popup.evaluate("document.querySelector('#stop').click();true");
+ await waitFor(()=>popup.evaluate("!document.querySelector('#setup').hidden"),'host share stopped');
  // Returning to the source updates Chrome's per-tab infobar layout. This is
  // a test action after stop, NOT a focus/activation call in production code.
  await control.command('Target.activateTarget',{targetId});
@@ -129,6 +160,6 @@ try {
  await waitFor(async()=>{const v=await source.evaluate('({width:innerWidth,height:innerHeight})');const n=await reference.evaluate('({width:innerWidth,height:innerHeight})');report.nativeAfter=n;return Math.abs(v.width-n.width)<=2&&Math.abs(v.height-n.height)<=2;},'source native viewport restored');
  report.windowAfter=(await control.command('Browser.getWindowForTarget',{targetId})).bounds;
  assert.deepEqual(report.windowAfter,report.windowBefore,'native source window must not be resized');
- report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');check('Disconnect cleans capture tracks and restores the source viewport');report.passed=true;
+ report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');check('Host stop cleans capture tracks and restores the source viewport');report.passed=true;
 } catch(error){report.passed=false;report.error=error.stack;if(source)report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})').catch(()=>null);console.error('RESTORE',JSON.stringify({before:report.sourceBefore,after:report.sourceAfter}));process.exitCode=1;console.error('FAIL',error.stack);if(viewer){report.actual=await viewer.evaluate("({width:innerWidth,height:innerHeight,video:[document.querySelector('#video').videoWidth,document.querySelector('#video').videoHeight],notice:document.querySelector('#notice').textContent})").catch(()=>null);console.error('ACTUAL',JSON.stringify(report.actual));}}
 finally{if(control){await control.command('Browser.close').catch(()=>{});control.ws.close();}if(browser?.pid)await new Promise(r=>spawn('taskkill',['/PID',String(browser.pid),'/T','/F'],{stdio:'ignore',windowsHide:true}).on('close',r));server?.kill();await delay(250);await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{});report.finishedAt=new Date().toISOString();await writeFile(`.local/capture-${report.mode}${lan?'-lan':''}.json`,JSON.stringify(report,null,2));}

@@ -9,8 +9,9 @@ Click **Start sharing**, send the link, and the recipient can interact immediate
 ## Features
 
 - Open-link control: no viewer application, approval dialogs, or control toggles.
-- In-place typing: normal text, IME composition, editing shortcuts, and plain-text clipboard events without a separate submission panel.
-- Receiver-sized rendering: page layout and captured pixels follow window size and device pixel ratio, including portrait and HiDPI displays.
+- In-place typing: normal text, IME composition, editing shortcuts, plain text, and PNG/JPEG/WebP image paste without a separate submission panel.
+- Reusable link while sharing: refresh or reopen the same link to reconnect. Only one receiver is active at a time; a newer connection replaces the previous one.
+- Receiver-sized rendering: page layout and captured pixels follow window size and device pixel ratio, with selectable balanced, frame-rate-first, or resolution-first video behavior.
 - Existing page state: no deliberate reload or profile copying; ordinary in-tab navigation continues sharing.
 - LAN-first deployment: one Rust server executable, a Chromium extension for the host, and an ordinary browser for the receiver. HTTP by default; TLS is optional.
 
@@ -59,15 +60,16 @@ Load `extension` from the repository. No npm install or frontend bundler is requ
 ```powershell
 node scripts/verify.mjs
 node scripts/verify.mjs --browser --tab-capture
+node scripts/extension-smoke.mjs --headed       # Includes the real Windows image clipboard path
 node scripts/extension-smoke.mjs --lan-http
 node scripts/package.mjs
 ```
 
 ## Architecture and current limits
 
-Original tab → MV3 extension (`tabCapture` and page-scoped input) → WebRTC video / DataChannel → receiver webpage. The Rust process provides signaling and the embedded receiver assets, not video relaying.
+Original tab → MV3 extension (`tabCapture` and page-scoped input) → WebRTC video / DataChannel → receiver webpage. The Rust process provides signaling, the embedded receiver assets, and a restricted Windows-host clipboard writer for image paste; it still does not relay video media.
 
-**0.2.1 is a development prototype:** one existing tab and one recipient. New tabs, arbitrary Windows applications, audio, remote file upload, and native browser menus are not supported. Browser-specific behavior, complex editors, native Windows IME UI, and multi-machine deployments require their own validation; see the [test report](docs/TEST_REPORT.md).
+**Current version: 0.2.2.** One existing tab and one active recipient at a time. The sharing link remains reusable until sharing ends; a newer receiver replaces the previous connection. New tabs, arbitrary Windows applications, audio, remote file upload, and native browser menus are not supported. Image paste temporarily replaces the host OS clipboard and currently does not restore its previous contents. Browser-specific behavior, complex editors, native Windows IME UI, and multi-machine deployments require their own validation; see the [test report](docs/TEST_REPORT.md).
 
 Viewport synchronization changes the original page's layout without moving the host OS window or injecting global mouse/keyboard events. Anyone with the sharing link can operate that signed-in page. HTTP does not encrypt the webpage or signaling; use a trusted network and recipient, or configure optional TLS.
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { InputGate, parseInput, inputCommand, serverOrigin, sameOrigin, deviceMetrics, keyPayload, modifiers } from '../extension/core.js';
+import { InputGate, degradationPreference, parseInput, inputCommand, serverOrigin, sameOrigin, deviceMetrics, keyPayload, modifiers } from '../extension/core.js';
 const envelope = data => ({ v: 2, generation: 1, seq: 1, ...data });
 const text = (seq = 1, generation = 1) => ({ v: 2, seq, generation, kind: 'text', text: '你好，世界' });
 test('connection bookkeeping accepts input as soon as the automatic handshake is ready', () => {
@@ -52,6 +52,10 @@ test('mouse bursts never prevent a release event from clearing stuck keys', () =
   for (let seq = 1; seq <= 1100; seq++) gate.accept(envelope({ seq, kind: 'resize', width: 900, height: 600, dpr: 1 }));
   assert.ok(gate.accept(envelope({ seq: 1200, kind: 'release' })));
   now += 1000; assert.ok(gate.accept(text(1201)));
+});
+test('video degradation preference accepts only the three supported WebRTC policies', () => {
+  for (const value of ['balanced', 'maintain-framerate', 'maintain-resolution']) assert.equal(degradationPreference(value), value);
+  for (const value of ['', 'maintain-framerate-and-resolution', 'fast']) assert.throws(() => degradationPreference(value));
 });
 test('LAN HTTP, optional HTTPS and navigation origins remain available', () => {
   for (const origin of ['http://127.0.0.1:18787', 'http://192.168.1.5:18787', 'https://share.example.test']) assert.equal(serverOrigin(origin), origin);

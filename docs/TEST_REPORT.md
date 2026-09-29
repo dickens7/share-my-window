@@ -1,4 +1,17 @@
-# 0.2.1 捕获尺寸修复：实测记录
+# 测试记录
+
+## 0.2.2 重连、视频策略与图片剪贴板
+
+日期：2026-09-29。Windows 开发测试环境；Rust/Cargo 1.94、Node 24、Chrome 153。
+
+- Rust 14 项测试、fmt、clippy 全部通过；Node 36 项测试通过。
+- 真实生产 MV3/tabCapture/WebRTC 回归验证：接收页刷新可用原链接重连，新接收端会替换旧接收端，viewer 断开后 host 保持等待状态。
+- 四组 landscape/portrait/HiDPI 捕获尺寸继续通过实际解码帧、四角像素、四角点击及 resize 后输入验证。
+- LAN HTTP 接收端不依赖 `crypto.randomUUID()`；图片传输 ID 使用 `crypto.getRandomValues()`，对应兼容回归已加入自动测试。
+- PNG/JPEG/WebP 使用独立 clipboard DataChannel；本地人工验收确认图片可从接收端粘贴到共享页面。
+- WebRTC degradationPreference 可在创建分享时选择 balanced / maintain-framerate / maintain-resolution，host popup 显示实时 FPS、码率、RTT、codec 与 quality limitation reason。
+
+## 0.2.1 捕获尺寸修复
 
 日期：2026-09-24。Windows 开发测试环境；Rust/Cargo 1.94.0、Node 24.14.0、Chrome 153.0.8010.50。
 

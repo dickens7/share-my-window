@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+## 0.2.2 — 2026-09-29
+
+- Keep a sharing link reusable for the lifetime of the share while allowing only one active receiver; a newer receiver replaces the previous connection.
+- Preserve the invite in receiver session storage so browser refresh reconnects without putting the token back in the address bar.
+- Add selectable WebRTC degradation behavior: balanced, frame-rate-first, or resolution-first.
+- Add host-side WebRTC diagnostics for FPS, bitrate, RTT, codec, and quality limitation reason.
+- Add PNG/JPEG/WebP clipboard image paste over a separate binary DataChannel, capped at 16 MiB, with a host-token-authenticated native Windows DIB clipboard bridge.
+- Support clipboard image transfer on LAN HTTP receivers where `crypto.randomUUID()` is unavailable.
+- Debounce receiver resize updates to reduce repeated exact-size tab recapture while resizing.
+
 ## 0.2.1 — 2026-09-24
 
 - Fix width/height transposition in the actual `chrome.tabCapture` pipeline.

@@ -24,14 +24,18 @@ globalThis.chrome = {
     } },
 };
 globalThis.fetch = async (_url, options) => options.method === 'DELETE' ? new Response(null, { status: 204 }) : new Response(JSON.stringify({
-  room: 'a'.repeat(64), hostToken: 'b'.repeat(64), viewerToken: 'c'.repeat(64), publicOrigin: 'http://192.168.1.20:18787', expiresAt: 0, inputProtocol: protocol,
+  room: 'a'.repeat(64), hostToken: 'b'.repeat(64), viewerToken: 'c'.repeat(64), publicOrigin: 'http://192.168.1.20:18787', expiresAt: 0,
+  inputProtocol: protocol, sessionProtocol: protocol === 2 ? 1 : 0,
 }), { status: 201 });
 await import('../extension/worker.js');
 const rpc = (command, extra = {}, engine = false) => new Promise(resolve => listener({ target: 'worker', command, ...extra }, { id, url: base + (engine ? 'offscreen.html' : 'popup.html') }, resolve));
 after(async () => { await rpc('stop'); globalThis.fetch = oldFetch; delete globalThis.chrome; });
 test('worker automatically enables control, keeps navigation alive and restores viewport on stop', async () => {
-  const result = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) }); assert.equal(result.ok, true, result.error);
-  const sessionId = events.find(e => e.command === 'capture').sessionId;
+  const result = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64), degradationPreference: 'maintain-framerate' });
+  assert.equal(result.ok, true, result.error);
+  const captureEvent = events.find(e => e.command === 'capture');
+  assert.equal(captureEvent.degradationPreference, 'maintain-framerate');
+  const sessionId = captureEvent.sessionId;
   const engine = (command, extra = {}) => rpc(command, { sessionId, ...extra }, true);
   await engine('pending'); await engine('approved'); await engine('connected');
   assert.equal(lastGate.enabled, true); assert.equal((await rpc('status')).value.status, 'connected');
@@ -41,6 +45,17 @@ test('worker automatically enables control, keeps navigation alive and restores 
   assert.ok(commands.some(([m,p]) => m === 'Emulation.setDeviceMetricsOverride' && p.width === 1440 && p.deviceScaleFactor === 1.5));
   await send({ kind: 'text', text: '直接输入' }); await delay(20);
   assert.ok(commands.some(([m,p]) => m === 'Input.insertText' && p.text === '直接输入'));
+  await engine('clipboard-paste');
+  assert.ok(commands.some(([m,p]) => m === 'Input.dispatchKeyEvent' && p.key === 'v' && p.modifiers === 2 && p.commands?.includes('Paste')));
+  await engine('stats', { stats: { fps: 58, bitrateMbps: 7.4, rttMs: 2, qualityLimitationReason: 'cpu', codec: 'VP8' } });
+  assert.equal((await rpc('status')).value.stats.fps, 58);
+  const oldGeneration = lastGate.generation;
+  await engine('waiting'); assert.equal(lastGate.enabled, false); assert.equal((await rpc('status')).value.status, 'waiting');
+  await engine('pending'); await engine('approved'); await engine('connected');
+  assert.ok(lastGate.generation > oldGeneration);
+  const beforeStale = commands.length;
+  await engine('input', { raw: JSON.stringify({ v: 2, seq: 999, generation: oldGeneration, kind: 'text', text: 'stale' }) }); await delay(5);
+  assert.equal(commands.slice(beforeStale).some(([m,p]) => m === 'Input.insertText' && p.text === 'stale'), false);
   listeners.updated(7, { url: 'https://other.test/next' });
   listeners.event({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'next', url: 'https://other.test/next' } }); await delay(20);
   assert.equal((await rpc('status')).value.active, true); assert.equal(lastGate.enabled, true);
@@ -62,7 +77,7 @@ test('worker automatically enables control, keeps navigation alive and restores 
 test('an old running server produces an actionable version message, not a dead control UI', async () => {
   protocol = 1;
   const response = await rpc('start', { tabId: 7, server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) });
-  assert.equal(response.ok, false); assert.match(response.error, /0\.2\.0/);
+  assert.equal(response.ok, false); assert.match(response.error, /服务端版本过旧/);
   assert.equal((await rpc('status')).value.active, false);
   protocol = 2;
 });

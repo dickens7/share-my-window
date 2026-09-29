@@ -1,9 +1,10 @@
-import { parseInvite, videoPoint, validGate } from './viewer-core.js';
+import { parseInvite, randomTransferId, videoPoint, validGate } from './viewer-core.js';
 import { PROTOCOL_VERSION } from './protocol.js';
 import { DirectInput } from './direct-input.js';
 const $ = id => document.getElementById(id);
 const video = $('video'), stage = $('stage'), toolbar = $('toolbar');
 let context = null, invitation = null, hideTimer, noticeTimer, resizeTimer;
+const INVITE_SESSION_KEY = 'share-my-window-invite';
 function notice(text) {
   clearTimeout(noticeTimer); $('notice').textContent = text; $('notice').hidden = !text;
   if (text) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6500);
@@ -22,7 +23,33 @@ function sendInput(payload) {
     s.channel.send(JSON.stringify({ v: PROTOCOL_VERSION, generation: s.gate.generation, seq: ++s.seq, ...payload })); return true;
   } catch { finish(s, '连接已断开。'); return false; }
 }
-const input = new DirectInput({ surface: video, sink: $('keyboard-sink'), send: sendInput, ready, notice,
+const MAX_CLIPBOARD_IMAGE = 16 * 1024 * 1024;
+async function pasteFile(file) {
+  if (!ready()) throw new Error('连接尚未准备好。');
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > MAX_CLIPBOARD_IMAGE) {
+    throw new Error('仅支持 16 MB 以内的 PNG/JPEG/WebP 图片。');
+  }
+  const s = context;
+  s.clipboardSend = (s.clipboardSend || Promise.resolve()).catch(() => {}).then(async () => {
+    if (context !== s || s.ended) throw new Error('图片剪贴板连接已断开。');
+    const channel = s.clipboard;
+    if (!channel || channel.readyState !== 'open') throw new Error('图片剪贴板通道尚未准备好。');
+    const id = randomTransferId();
+    channel.send(JSON.stringify({ type: 'clipboard-start', id, mime: file.type, size: file.size }));
+    for (let offset = 0; offset < file.size; offset += 65536) {
+      while (channel.bufferedAmount > 1048576) {
+        if (channel.readyState !== 'open') throw new Error('图片剪贴板连接已断开。');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      channel.send(await file.slice(offset, Math.min(file.size, offset + 65536)).arrayBuffer());
+    }
+    channel.send(JSON.stringify({ type: 'clipboard-end', id }));
+    notice('图片正在发送到共享页面…');
+    return true;
+  });
+  return s.clipboardSend;
+}
+const input = new DirectInput({ surface: video, sink: $('keyboard-sink'), send: sendInput, ready, pasteFile, notice,
   point: e => videoPoint(e.clientX, e.clientY, video.getBoundingClientRect(), video.videoWidth, video.videoHeight) });
 function sendSize(force = false) {
   if (!ready()) return;
@@ -42,7 +69,7 @@ function finish(s, reason) {
   if (!s || s.ended) return;
   input.release(); s.ended = true;
   clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearInterval(s.ping); clearInterval(s.displayPoll);
-  s.channel?.close(); s.pc?.close();
+  s.channel?.close(); s.clipboard?.close(); s.pc?.close();
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
   s.ws?.close();
   for (const track of video.srcObject?.getTracks() || []) track.stop();
@@ -62,14 +89,20 @@ async function makePeer(s, offer) {
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') { clearTimeout(s.peerTimer); status('已连接'); showToolbar(); }
-    if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) finish(s, '连接已断开，请重新获取分享链接。');
+    if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) finish(s, '连接已断开，可刷新页面重新连接。');
   };
   pc.ondatachannel = event => {
-    if (event.channel.label !== 'control' || s.channel) { event.channel.close(); return; }
-    const channel = event.channel; s.channel = channel;
+    const channel = event.channel;
+    if (channel.label === 'clipboard' && !s.clipboard) {
+      s.clipboard = channel; channel.binaryType = 'arraybuffer';
+      channel.onerror = () => notice('图片剪贴板连接出现错误。');
+      return;
+    }
+    if (channel.label !== 'control' || s.channel) { channel.close(); return; }
+    s.channel = channel;
     channel.onopen = () => { sendSize(true); input.focus(); };
-    channel.onclose = () => finish(s, '共享已结束。');
-    channel.onerror = () => finish(s, '连接出现错误。');
+    channel.onclose = () => finish(s, '共享连接已断开，可刷新页面重新连接。');
+    channel.onerror = () => finish(s, '连接出现错误，可刷新页面重新连接。');
     channel.onmessage = event => {
       try {
         if (typeof event.data !== 'string' || event.data.length > 524288) return;
@@ -110,7 +143,8 @@ async function receive(s, message) {
       }
       break;
     case 'pong': s.lastPong = Date.now(); break;
-    case 'closed': finish(s, '分享已结束。'); break;
+    case 'closed':
+      finish(s, message.reason === 'replaced' ? '此连接已被新的浏览器连接替换。' : '分享已结束。'); break;
     case 'error': finish(s, `连接失败：${message.code}。请确认分享链接仍然有效。`); break;
   }
 }
@@ -135,7 +169,7 @@ function connect(invite) {
       catch { finish(s, '连接数据错误。'); }
     };
     s.ws.onerror = () => finish(s, '无法连接分享服务，请检查地址和浏览器代理。');
-    s.ws.onclose = () => finish(s, '分享已结束。');
+    s.ws.onclose = () => finish(s, '连接已断开，可刷新页面重新连接。');
     s.joinTimer = setTimeout(() => finish(s, '服务连接超时。'), 8000);
     $('join-form').hidden = true; $('leave').disabled = false; status('正在连接共享页面…');
   } catch (e) { status(e.message); $('join-form').hidden = false; }
@@ -145,12 +179,19 @@ function updateDimensions() {
   const v = context?.viewport;
   $('dimensions').title = v ? `页面 ${v.width} × ${v.height} · 采集 ${v.captureWidth || '?'} × ${v.captureHeight || '?'} · 视频 ${video.videoWidth} × ${video.videoHeight}` : '';
 }
-$('leave').onclick = () => finish(context, '已断开连接。');
+$('leave').onclick = () => { sessionStorage.removeItem(INVITE_SESSION_KEY); finish(context, '已断开连接。'); };
 $('fullscreen').onclick = () => {
   const promise = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
   promise.catch(() => notice('可使用浏览器 F11 全屏。'));
 };
-$('join-form').onsubmit = e => { e.preventDefault(); try { connect(parseInvite($('invite').value.trim(), location.origin)); } catch (error) { status(error.message); } };
+$('join-form').onsubmit = e => {
+  e.preventDefault();
+  try {
+    const invite = parseInvite($('invite').value.trim(), location.origin);
+    sessionStorage.setItem(INVITE_SESSION_KEY, `${location.origin}/#room=${invite.room}&token=${invite.token}`);
+    connect(invite);
+  } catch (error) { status(error.message); }
+};
 $('page-dialog').addEventListener('close', () => { if (ready()) { sendInput({ kind: 'dialog', accept: $('page-dialog').returnValue === 'ok', text: $('dialog-text').value }); input.focus(); } });
 video.addEventListener('loadeddata', () => { $('placeholder').hidden = true; showToolbar(); updateDimensions(); });
 video.addEventListener('resize', updateDimensions);
@@ -158,9 +199,17 @@ video.addEventListener('click', () => { if (video.paused) void video.play().catc
 window.addEventListener('pagehide', () => finish(context, '接收页面已关闭。'));
 window.addEventListener('pointermove', e => { if (e.clientY < 12) showToolbar(); });
 toolbar.addEventListener('pointerleave', showToolbar);
-new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 80); }).observe(stage);
-window.visualViewport?.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 80); });
-try { if (location.hash) invitation = parseInvite(location.href, location.origin); } catch (error) { status(error.message); }
+new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 180); }).observe(stage);
+window.visualViewport?.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 180); });
+try {
+  if (location.hash) {
+    invitation = parseInvite(location.href, location.origin);
+    sessionStorage.setItem(INVITE_SESSION_KEY, `${location.origin}/#room=${invitation.room}&token=${invitation.token}`);
+  } else {
+    const saved = sessionStorage.getItem(INVITE_SESSION_KEY);
+    if (saved) invitation = parseInvite(saved, location.origin);
+  }
+} catch (error) { sessionStorage.removeItem(INVITE_SESSION_KEY); status(error.message); }
 history.replaceState(null, '', location.pathname);
 if (invitation) connect(invitation);
 else { status('打开分享者发来的链接，即可使用共享页面。'); $('join-form').hidden = false; }

@@ -3,8 +3,8 @@ import { modifiers, keyPayload } from './protocol.js';
 // A native input element lives at the click/caret position but has no visible
 // box. It exists only to let the local OS/browser deliver IME and paste events.
 export class DirectInput {
-  constructor({ surface, sink, send, ready, point, notice = () => {} }) {
-    Object.assign(this, { surface, sink, send, ready, point, notice });
+  constructor({ surface, sink, send, ready, point, pasteFile = async () => false, notice = () => {} }) {
+    Object.assign(this, { surface, sink, send, ready, point, pasteFile, notice });
     this.pressed = new Map(); this.composing = false; this.buttons = 0; this.selection = ''; this.handlers = [];
     const on = (target, type, handler, options) => {
       target.addEventListener(type, handler, options); this.handlers.push(() => target.removeEventListener(type, handler, options));
@@ -90,6 +90,13 @@ export class DirectInput {
     on(sink, 'paste', e => {
       if (!ready()) return;
       e.preventDefault(); this.suppressCommit = null;
+      const image = [...(e.clipboardData?.items || [])]
+        .find(item => ['image/png', 'image/jpeg', 'image/webp'].includes(item.type))?.getAsFile();
+      if (image) {
+        sink.value = '';
+        void this.pasteFile(image).catch(error => this.notice(error.message || '图片粘贴失败。'));
+        return;
+      }
       this.text(e.clipboardData?.getData('text/plain') || ''); sink.value = '';
     });
     for (const type of ['copy', 'cut']) on(sink, type, e => {

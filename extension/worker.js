@@ -1,4 +1,4 @@
-import { InputGate, serverOrigin, pageOrigin } from './core.js';
+import { InputGate, degradationPreference, serverOrigin, pageOrigin } from './core.js';
 import { PageController } from './page-control.js';
 
 let current = null, starting = false, stopping = null, lastReason = '';
@@ -26,6 +26,7 @@ function view() {
   if (!current) return { active: false, busy: starting || Boolean(stopping), reason: lastReason };
   const s = current;
   return { active: true, busy: starting, tabId: s.tabId, title: s.title, origin: s.origin, status: s.status,
+    degradationPreference: s.degradationPreference, stats: s.stats || null,
     invite: s.room ? `${s.server}/#room=${s.room.room}&token=${s.room.viewerToken}` : '' };
 }
 async function start(message) {
@@ -37,12 +38,14 @@ async function start(message) {
   try {
     const tab = await chrome.tabs.get(message.tabId);
     s = { id: crypto.randomUUID(), tabId: tab.id, title: tab.title || '共享标签页', origin: pageOrigin(tab.url), server,
-      gate: new InputGate(), status: 'starting', room: null, attached: false, queue: [], drain: null };
+      degradationPreference: degradationPreference(message.degradationPreference || 'balanced'),
+      gate: new InputGate(), status: 'starting', room: null, attached: false, queue: [], drain: null, stats: null };
     current = s;
-    await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['USER_MEDIA', 'WEB_RTC'], justification: 'Share the original tab without stealing desktop focus.' });
+    await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['USER_MEDIA', 'WEB_RTC', 'BLOBS'],
+      justification: 'Share the original tab and decode explicitly pasted clipboard images.' });
     alive(s);
     const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: s.tabId });
-    await engine(s, 'capture', { streamId, width: tab.width, height: tab.height }); alive(s);
+    await engine(s, 'capture', { streamId, width: tab.width, height: tab.height, degradationPreference: s.degradationPreference }); alive(s);
     await chrome.storage.session.set({ activeTabId: s.tabId });
     await chrome.debugger.attach({ tabId: s.tabId }, '1.3'); s.attached = true; alive(s);
     s.page = new PageController((method, params) => cdp(s, method, params), async payload => {
@@ -60,7 +63,9 @@ async function start(message) {
     if (room.publicOrigin !== server || !['room', 'hostToken', 'viewerToken'].every(key => /^[a-f0-9]{64}$/.test(room[key]))
       || !Number.isFinite(room.expiresAt) || room.expiresAt < 0 || room.expiresAt > 0 && room.expiresAt <= Date.now()) throw new Error('服务返回了无效的分享链接。');
     s.room = room; alive(s);
-    if (room.inputProtocol !== 2) throw new Error('服务端仍是旧版本，请重启为 0.2.0 后再分享。');
+    if (room.inputProtocol !== 2 || room.sessionProtocol !== 1) {
+      throw new Error('服务端版本过旧，请升级并重启 share-my-window 服务后再分享。');
+    }
     await engine(s, 'connect', { server, room }); alive(s);
     if (s.status === 'starting') s.status = 'waiting'; lastReason = '';
     if (room.expiresAt) s.expiry = setTimeout(() => void stop('共享已结束。'), room.expiresAt - Date.now());
@@ -116,12 +121,19 @@ async function handle(message, sender) {
     switch (message.command) {
       case 'capture-id': return chrome.tabCapture.getMediaStreamId({ targetTabId: s.tabId });
       case 'input': enqueue(message.raw); break;
-      case 'pending': s.status = 'connecting'; break;
+      case 'pending':
+        s.status = 'connecting'; s.stats = null;
+        await engine(s, 'gate', { gate: s.gate.setEnabled(false) }); break;
       case 'approved':
-        // Sharing the link is the only user decision. Control is ready before
-        // the media channel opens; no popup approval or receiver switch.
+        // Sharing the link is the only user decision. A reconnect gets a new
+        // generation so queued input from the replaced viewer cannot replay.
         s.status = 'connecting'; await engine(s, 'gate', { gate: s.gate.setEnabled(true) }); break;
       case 'connected': s.status = 'connected'; await badge('LIVE'); break;
+      case 'waiting':
+        s.status = 'waiting'; s.stats = null;
+        await engine(s, 'gate', { gate: s.gate.setEnabled(false) }); await badge('ON'); break;
+      case 'stats': s.stats = message.stats || null; break;
+      case 'clipboard-paste': await s.page.paste(); break;
       case 'ended': void stop(message.reason || '连接已结束。'); break;
       default: throw new Error('未知媒体消息。');
     }

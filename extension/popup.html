@@ -5,10 +5,16 @@
 <section id="setup">
 <label>配对服务<input id="server" type="url" placeholder="http://192.168.1.20:18787" spellcheck="false"></label>
 <label>连接令牌<input id="admin" type="password" autocomplete="off" placeholder="从服务控制台复制"></label>
+<label>视频策略<select id="degradation">
+<option value="balanced">平衡（推荐）</option>
+<option value="maintain-framerate">流畅优先</option>
+<option value="maintain-resolution">清晰优先</option>
+</select></label>
 <button id="start" class="primary">开始分享</button>
 </section>
 <section id="session" hidden>
 <strong id="title"></strong><p id="state" role="status"></p>
+<p id="quality" class="muted"></p><p id="metrics" class="muted"></p>
 <label>分享链接<input id="invite" readonly spellcheck="false"></label>
 <button id="copy" class="primary">复制链接</button>
 <p class="muted">对方打开链接即可操作，点击画面直接输入。</p>
