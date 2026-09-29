@@ -46,7 +46,7 @@ const headed=process.argv.includes('--headed'),lan=process.argv.includes('--lan-
 const report={scope:'Production chrome.tabCapture/getUserMedia/offscreen/replaceTrack/WebRTC/receiver; isolated extension auto-grant only',mode:headed?'headed':'headless',lan,checks:[],sizes:[]};
 const check=message=>{report.checks.push(message);console.log('PASS',message);};
 const profile=await mkdtemp(join(tmpdir(),'swm-tab-capture-'));
-let browser,control,server,source,viewer,popup,reference;
+let browser,control,server,source,viewer,popup,reference,alternateHost;
 async function waitFor(fn,label,timeout=15000){const until=Date.now()+timeout;let last;while(Date.now()<until){try{const r=await fn();if(r)return r;}catch(e){last=e;}await delay(80);}throw new Error(label+(last?': '+last.message:''));}
 async function attach(targetId){
  const {sessionId}=await control.command('Target.attachToTarget',{targetId,flatten:true});
@@ -109,6 +109,24 @@ try {
  await waitFor(()=>previousViewer.evaluate("document.querySelector('#video').srcObject===null"),'previous viewer replaced');
  check('Opening the same link in a newer browser connection replaces the previous viewer');
  await control.command('Target.closeTarget',{targetId:previousViewer.targetId}).catch(()=>{});
+ const alternateRoom=await (await fetch(origin+'/api/rooms',{method:'POST',headers:{Authorization:`Bearer ${admin}`}})).json();
+ alternateHost=await websocket(origin.replace('http:','ws:')+'/ws');const alternateInbox=[];
+ alternateHost.addEventListener('message',e=>alternateInbox.push(JSON.parse(e.data)));
+ const alternateTake=type=>{const i=alternateInbox.findIndex(m=>m.type===type);return i<0?null:alternateInbox.splice(i,1)[0];};
+ alternateHost.send(JSON.stringify({type:'join',role:'host',room:alternateRoom.room,token:alternateRoom.hostToken,name:''}));
+ await waitFor(()=>alternateTake('joined'),'alternate host joins');
+ const alternateInvite=`${origin}/#room=${alternateRoom.room}&token=${alternateRoom.viewerToken}`;
+ await viewer.evaluate(`location.href=${JSON.stringify(alternateInvite)};true`);
+ await waitFor(()=>alternateTake('pending'),'same-tab alternate invite joins');
+ await waitFor(()=>viewer.evaluate(`location.hash===''&&sessionStorage.getItem('share-my-window-invite')?.includes(${JSON.stringify(alternateRoom.room)})`),'alternate invite persisted and scrubbed');
+ check('Same receiver tab switches from one invitation to another without a reload');
+ alternateHost.send(JSON.stringify({type:'end'}));
+ await waitFor(()=>viewer.evaluate("document.querySelector('#status').textContent.includes('分享已结束')"),'alternate room closed');
+ await viewer.evaluate(`location.href=${JSON.stringify(invite)};true`);
+ await waitFor(()=>viewer.evaluate("document.querySelector('#video').videoWidth>0 && document.querySelector('#placeholder').hidden"),'same-tab return to original share',25000);
+ await waitFor(()=>viewer.evaluate(`location.hash===''&&sessionStorage.getItem('share-my-window-invite')?.includes(${JSON.stringify(new URL(invite).hash.match(/room=([^&]+)/)[1])})`),'original invite restored');
+ alternateHost.close();alternateHost=null;
+ check('Same receiver tab can return to the original invitation after switching rooms');
  if(headed){
    await source.evaluate(`(()=>{globalThis.imagePaste=null;document.addEventListener('paste',e=>{const item=[...e.clipboardData.items].find(x=>x.type.startsWith('image/'));if(item){const file=item.getAsFile();globalThis.imagePaste={type:item.type,size:file?.size||0};}},{capture:true});document.querySelector('#editor').focus();return true;})()`);
    const png=[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,248,207,192,240,31,0,5,0,1,255,137,153,61,29,0,0,0,0,73,69,78,68,174,66,96,130];
@@ -162,4 +180,4 @@ try {
  assert.deepEqual(report.windowAfter,report.windowBefore,'native source window must not be resized');
  report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');check('Host stop cleans capture tracks and restores the source viewport');report.passed=true;
 } catch(error){report.passed=false;report.error=error.stack;if(source)report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})').catch(()=>null);console.error('RESTORE',JSON.stringify({before:report.sourceBefore,after:report.sourceAfter}));process.exitCode=1;console.error('FAIL',error.stack);if(viewer){report.actual=await viewer.evaluate("({width:innerWidth,height:innerHeight,video:[document.querySelector('#video').videoWidth,document.querySelector('#video').videoHeight],notice:document.querySelector('#notice').textContent})").catch(()=>null);console.error('ACTUAL',JSON.stringify(report.actual));}}
-finally{if(control){await control.command('Browser.close').catch(()=>{});control.ws.close();}if(browser?.pid)await new Promise(r=>spawn('taskkill',['/PID',String(browser.pid),'/T','/F'],{stdio:'ignore',windowsHide:true}).on('close',r));server?.kill();await delay(250);await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{});report.finishedAt=new Date().toISOString();await writeFile(`.local/capture-${report.mode}${lan?'-lan':''}.json`,JSON.stringify(report,null,2));}
+finally{alternateHost?.close();if(control){await control.command('Browser.close').catch(()=>{});control.ws.close();}if(browser?.pid)await new Promise(r=>spawn('taskkill',['/PID',String(browser.pid),'/T','/F'],{stdio:'ignore',windowsHide:true}).on('close',r));server?.kill();await delay(250);await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{});report.finishedAt=new Date().toISOString();await writeFile(`.local/capture-${report.mode}${lan?'-lan':''}.json`,JSON.stringify(report,null,2));}

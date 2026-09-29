@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Share My Window - Original Tab",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Share the original tab. Open the link to control it and type directly, with automatic window-sized rendering.",
   "minimum_chrome_version": "120",
   "permissions": [

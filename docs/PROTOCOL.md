@@ -6,7 +6,7 @@ GET /health 返回 ok 与实际编译版本。POST /api/rooms 使用配置令牌
 
 WebSocket /ws 首条发送 {type:"join",room,role:"host"|"viewer",token,name}。接收端 name 为空，自动发起连接，无填写表单。分享端收到 pending 后由 offscreen 自动发送 approve；approved 触发媒体连接与输入准备，不需要任何人工操作。保留旧信令消息名便于与服务职责解耦，不代表保留旧审批界面。
 
-signal 的 kind 为 offer/answer/ice。两端每 20 秒 ping。一个房间对应原标签页与一个当前 viewer：新的合法 viewer join 会收到同一邀请并替换旧 viewer，旧连接收到 closed/replaced；viewer 离开只产生 viewer_left，不删除 room，host 离开或结束才关闭整个 room。接收页把邀请片段从地址栏移除，但在当前标签页的 sessionStorage 中保留，因此刷新可自动重新加入。
+signal 的 kind 为 offer/answer/ice。两端每 20 秒 ping。一个房间对应原标签页与一个当前 viewer：新的合法 viewer join 会收到同一邀请并替换旧 viewer，旧连接收到 closed/replaced；viewer 离开只产生 viewer_left，不删除 room，host 离开或结束才关闭整个 room。接收页把邀请片段从地址栏移除，但在当前标签页的 sessionStorage 中保留，因此刷新可自动重新加入；如果同一接收标签页随后导航到同一服务的另一条邀请，hashchange 会先结束旧 viewer 连接、保存并清除新 token，再加入新 room，而不会要求整页 reload。
 
 ## DataChannel
 

@@ -44,7 +44,7 @@ On initial deployment or after moving the executable, run once from an **adminis
 .\scripts\configure-firewall.ps1
 ```
 
-This helper allows TCP 18787 for that executable from the local subnet. `-WhatIf` previews and `-Remove` removes the rule. Proxy browsers should connect directly to the service's LAN IP. Detailed configuration is in the Chinese [runbook](docs/RUNBOOK.md).
+This helper only allows TCP 18787 for the server executable from the local subnet. WebRTC media uses random UDP ports owned by the browser process. If the host uses a portable/fingerprint Chromium build and Windows classifies the network as Public, separately allow inbound UDP from `LocalSubnet` for the **actual browser executable**. A common symptom is that HTTP/WebSocket signaling works and both sides remain at “connecting”, but WebRTC never becomes connected. Proxy browsers should connect directly to the service's LAN IP. Commands and troubleshooting are in the Chinese [runbook](docs/RUNBOOK.md).
 
 ## Build and test
 
@@ -69,7 +69,7 @@ node scripts/package.mjs
 
 Original tab → MV3 extension (`tabCapture` and page-scoped input) → WebRTC video / DataChannel → receiver webpage. The Rust process provides signaling, the embedded receiver assets, and a restricted Windows-host clipboard writer for image paste; it still does not relay video media.
 
-**Current version: 0.2.2.** One existing tab and one active recipient at a time. The sharing link remains reusable until sharing ends; a newer receiver replaces the previous connection. New tabs, arbitrary Windows applications, audio, remote file upload, and native browser menus are not supported. Image paste temporarily replaces the host OS clipboard and currently does not restore its previous contents. Browser-specific behavior, complex editors, native Windows IME UI, and multi-machine deployments require their own validation; see the [test report](docs/TEST_REPORT.md).
+**Current version: 0.2.3.** One existing tab and one active recipient at a time. The sharing link remains reusable until sharing ends; a newer receiver replaces the previous connection. New tabs, arbitrary Windows applications, audio, remote file upload, and native browser menus are not supported. Image paste temporarily replaces the host OS clipboard and currently does not restore its previous contents. Browser-specific behavior, complex editors, native Windows IME UI, and multi-machine deployments require their own validation; see the [test report](docs/TEST_REPORT.md).
 
 Viewport synchronization changes the original page's layout without moving the host OS window or injecting global mouse/keyboard events. Anyone with the sharing link can operate that signed-in page. HTTP does not encrypt the webpage or signaling; use a trusted network and recipient, or configure optional TLS.
 

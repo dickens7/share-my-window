@@ -14,7 +14,7 @@ cargo build --release --locked
 # 关闭旧服务后，再将 target\staging\release\share-my-window.exe 复制到实际部署目录。
 ```
 
-0.1 接收页与 0.2 输入协议不兼容，不要混用；0.2.1 修复实际扩展采集宽高颠倒，0.2.2 增加分享期间重连/替换、视频策略与图片剪贴板。当前运行版本可通过 `/health` 查询。
+0.1 接收页与 0.2 输入协议不兼容，不要混用；0.2.1 修复实际扩展采集宽高颠倒，0.2.2 增加分享期间重连/替换、视频策略与图片剪贴板，0.2.3 修复同一接收标签页在不同邀请之间切换并补充浏览器 WebRTC 防火墙排障。当前运行版本可通过 `/health` 查询。
 
 ## 默认局域网启动
 
@@ -61,7 +61,41 @@ $env:SWM_PUBLIC_ORIGIN = "http://192.168.1.20:18787"
 
 RoxyBrowser 开启代理时，需要让配对服务的 IP/端口直连；业务网站可以继续走原代理。还要检查它的端口扫描保护是否放行 18787。先从出问题的同一个浏览器窗口访问 `/health`；如果网页可以打开而扩展仍无法创建链接，再检查扩展请求错误。
 
-TCP 18787 是配对/网页服务端口；WebRTC 视频仍由浏览器对等传输，不会全部改走该 TCP 端口。跨 VLAN、网络隔离或浏览器策略可能影响直连；当前不提供 TURN 自动回退。
+TCP 18787 是配对/网页服务端口；WebRTC 视频仍由浏览器对等传输，不会全部改走该 TCP 端口。浏览器会为 ICE/WebRTC 使用动态 UDP 端口，因此“能打开分享链接 / WebSocket 已配对”并不能证明视频 UDP 已被 Windows 防火墙放行。
+
+如果分享端使用便携 Chromium、指纹浏览器或其他独立 Chrome 内核，Windows 防火墙规则按**实际 EXE 路径**匹配。普通 Chrome 已被系统放行，不代表另一个 `chrome.exe` 也被放行。尤其当 `Get-NetConnectionProfile` 显示 `NetworkCategory = Public`，而双方都停在“对方正在连接…” / “正在连接共享页面…”时，应优先检查分享浏览器的入站 UDP。
+
+先确认实际浏览器路径与网络类别：
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" |
+  Select-Object ProcessId, ExecutablePath, CommandLine
+
+Get-NetConnectionProfile |
+  Select-Object Name, InterfaceAlias, NetworkCategory, IPv4Connectivity
+```
+
+然后在**管理员 PowerShell**中只给实际分享浏览器 EXE 放行本地子网入站 UDP。下面的路径只是示例，必须替换为正在运行的浏览器路径：
+
+```powershell
+$browser = "C:\Apps\PortableChromium\chrome.exe"
+New-NetFirewallRule `
+  -DisplayName "Share My Window - Browser WebRTC UDP - LAN" `
+  -Direction Inbound `
+  -Action Allow `
+  -Program $browser `
+  -Protocol UDP `
+  -RemoteAddress LocalSubnet `
+  -Profile Public
+```
+
+如果实际网卡是 Private/Domain，可把 `-Profile Public` 改成对应类别或按部署要求使用 `Any`。WebRTC 的本地 UDP 端口是动态的，不要误以为只需开放 TCP/UDP 18787。撤销测试规则：
+
+```powershell
+Remove-NetFirewallRule -DisplayName "Share My Window - Browser WebRTC UDP - LAN"
+```
+
+本项目的 `scripts/configure-firewall.ps1` **只管理 share-my-window.exe 的 TCP 信令规则**，故意不会替其他浏览器程序开 UDP。跨 VLAN、网络隔离或浏览器策略仍可能影响直连；当前不提供 TURN 自动回退。实际排障中也验证过：某些 Chromium 的“禁用非代理 UDP”会让普通网页 ICE 探针不暴露 candidate，但扩展 offscreen WebRTC 仍可产生并使用局域网 host UDP candidate，因此不要只根据该开关判断 Share My Window 是否可用，应以扩展真实连接和防火墙规则为准。
 
 ## 配置
 
@@ -89,7 +123,7 @@ $env:SWM_TLS_KEY = "C:\certs\private-key.pem"
 
 HTTP 401 通常是重启后扩展仍使用旧连接令牌；403 通常是服务地址与公开地址不一致。`localhost`、`127.0.0.1` 和真实 LAN IP 不混用。
 
-分辨率颠倒或内部黑边：先确认扩展版本至少为 0.2.1，发布包应显示当前 0.2.2（仅刷新接收网页不会更新捕获代码）。新版在尺寸变化时重建采集轨道而不是拉伸旧画面；鼠标悬停尺寸数字可看页面、采集、解码三层尺寸。Roxy 特定内核仍需实测。Chrome 调试提示条会占据源标签页顶部空间；停止后返回源页面恢复原生布局，不由软件强制激活窗口。
+分辨率颠倒或内部黑边：先确认扩展版本至少为 0.2.1，发布包应显示当前 0.2.3（仅刷新接收网页不会更新捕获代码）。新版在尺寸变化时重建采集轨道而不是拉伸旧画面；鼠标悬停尺寸数字可看页面、采集、解码三层尺寸。Roxy 特定内核仍需实测。Chrome 调试提示条会占据源标签页顶部空间；停止后返回源页面恢复原生布局，不由软件强制激活窗口。
 
 输入法候选窗/特殊编辑器异常：先用 `/test-page` 验证普通输入、多行和富文本，并记录浏览器内核版本、输入法与缩放。跨进程 iframe、复杂网站编辑器和 Windows 候选窗位置不等同于普通输入框。
 

@@ -5,6 +5,8 @@ const $ = id => document.getElementById(id);
 const video = $('video'), stage = $('stage'), toolbar = $('toolbar');
 let context = null, invitation = null, hideTimer, noticeTimer, resizeTimer;
 const INVITE_SESSION_KEY = 'share-my-window-invite';
+const inviteHref = invite => `${location.origin}/#room=${invite.room}&token=${invite.token}`;
+const sameInvite = (a, b) => Boolean(a && b && a.room === b.room && a.token === b.token);
 function notice(text) {
   clearTimeout(noticeTimer); $('notice').textContent = text; $('notice').hidden = !text;
   if (text) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6500);
@@ -152,7 +154,7 @@ function connect(invite) {
   if (context && !context.ended) return;
   try {
     if (typeof RTCPeerConnection === 'undefined') throw new Error('当前浏览器不支持 WebRTC，请使用 Chrome 或 Edge。');
-    const s = { ended: false, accepted: false, gate: { enabled: false, generation: 0 }, seq: 0, ice: [], chain: Promise.resolve(), lastPong: Date.now() };
+    const s = { ended: false, accepted: false, invite, gate: { enabled: false, generation: 0 }, seq: 0, ice: [], chain: Promise.resolve(), lastPong: Date.now() };
     context = s;
     const url = new URL('/ws', location.origin); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     s.ws = new WebSocket(url);
@@ -179,6 +181,16 @@ function updateDimensions() {
   const v = context?.viewport;
   $('dimensions').title = v ? `页面 ${v.width} × ${v.height} · 采集 ${v.captureWidth || '?'} × ${v.captureHeight || '?'} · 视频 ${video.videoWidth} × ${video.videoHeight}` : '';
 }
+function activateInvite(invite) {
+  invitation = invite;
+  sessionStorage.setItem(INVITE_SESSION_KEY, inviteHref(invite));
+  history.replaceState(null, '', location.pathname);
+  if (context && !context.ended) {
+    if (sameInvite(context.invite, invite)) return;
+    finish(context, '正在切换共享页面…');
+  }
+  connect(invite);
+}
 $('leave').onclick = () => { sessionStorage.removeItem(INVITE_SESSION_KEY); finish(context, '已断开连接。'); };
 $('fullscreen').onclick = () => {
   const promise = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
@@ -186,30 +198,32 @@ $('fullscreen').onclick = () => {
 };
 $('join-form').onsubmit = e => {
   e.preventDefault();
-  try {
-    const invite = parseInvite($('invite').value.trim(), location.origin);
-    sessionStorage.setItem(INVITE_SESSION_KEY, `${location.origin}/#room=${invite.room}&token=${invite.token}`);
-    connect(invite);
-  } catch (error) { status(error.message); }
+  try { activateInvite(parseInvite($('invite').value.trim(), location.origin)); }
+  catch (error) { status(error.message); }
 };
 $('page-dialog').addEventListener('close', () => { if (ready()) { sendInput({ kind: 'dialog', accept: $('page-dialog').returnValue === 'ok', text: $('dialog-text').value }); input.focus(); } });
 video.addEventListener('loadeddata', () => { $('placeholder').hidden = true; showToolbar(); updateDimensions(); });
 video.addEventListener('resize', updateDimensions);
 video.addEventListener('click', () => { if (video.paused) void video.play().catch(() => {}); });
 window.addEventListener('pagehide', () => finish(context, '接收页面已关闭。'));
+window.addEventListener('hashchange', () => {
+  if (!location.hash) return;
+  try { activateInvite(parseInvite(location.href, location.origin)); }
+  catch (error) { history.replaceState(null, '', location.pathname); notice(error.message); }
+});
 window.addEventListener('pointermove', e => { if (e.clientY < 12) showToolbar(); });
 toolbar.addEventListener('pointerleave', showToolbar);
 new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 180); }).observe(stage);
 window.visualViewport?.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 180); });
 try {
-  if (location.hash) {
-    invitation = parseInvite(location.href, location.origin);
-    sessionStorage.setItem(INVITE_SESSION_KEY, `${location.origin}/#room=${invitation.room}&token=${invitation.token}`);
-  } else {
+  if (location.hash) invitation = parseInvite(location.href, location.origin);
+  else {
     const saved = sessionStorage.getItem(INVITE_SESSION_KEY);
     if (saved) invitation = parseInvite(saved, location.origin);
   }
 } catch (error) { sessionStorage.removeItem(INVITE_SESSION_KEY); status(error.message); }
-history.replaceState(null, '', location.pathname);
-if (invitation) connect(invitation);
-else { status('打开分享者发来的链接，即可使用共享页面。'); $('join-form').hidden = false; }
+if (invitation) activateInvite(invitation);
+else {
+  history.replaceState(null, '', location.pathname);
+  status('打开分享者发来的链接，即可使用共享页面。'); $('join-form').hidden = false;
+}

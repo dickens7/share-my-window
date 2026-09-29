@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.3 — 2026-09-29
+
+- Fix same-tab navigation between different sharing invitations on the same server: a new room/token fragment now replaces the current viewer connection instead of being ignored as a hash-only navigation.
+- Document the separate Windows firewall requirement for WebRTC media when a portable or fingerprint Chromium executable is used on a Public network: allow inbound UDP from LocalSubnet for the actual browser executable, in addition to the server's TCP 18787 rule.
+
 ## 0.2.2 — 2026-09-29
 
 - Keep a sharing link reusable for the lifetime of the share while allowing only one active receiver; a newer receiver replaces the previous connection.

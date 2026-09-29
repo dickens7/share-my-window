@@ -44,6 +44,7 @@ writeFileSync(join(output, 'START-HERE.txt'), [
   'Read README.md and docs/RUNBOOK.md. Review docs/TEST_REPORT.md for unverified Windows/extension behavior.',
   'Administrator firewall setup: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/configure-firewall.ps1',
   'The firewall helper scopes TCP 18787 to this EXE and LocalSubnet; -WhatIf previews and -Remove revokes it.',
+  'WebRTC media uses browser-owned dynamic UDP ports. Portable/fingerprint Chromium on a Windows Public network may also need a separate inbound UDP LocalSubnet rule for the actual browser EXE; see docs/RUNBOOK.md.',
   'Closing the server console ends its sessions. The server itself does not install firewall rules, services or certificates.',
 ].join('\r\n') + '\r\n');
 writeFileSync(join(output, 'BUILD-INFO.json'), JSON.stringify({ version, commit, dirty, platform: process.platform, arch: process.arch, builtAt: new Date().toISOString() }, null, 2));

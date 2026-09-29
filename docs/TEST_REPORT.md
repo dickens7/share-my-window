@@ -1,5 +1,16 @@
 # 测试记录
 
+## 0.2.3 同标签页邀请切换与浏览器 UDP 防火墙排障
+
+日期：2026-09-29。Windows 开发测试环境；Rust/Cargo 1.94、Node 24、Chrome 153，并对 Ant Browser 1.8.0 / Chromium 148 做了现场连接诊断。
+
+- 接收页新增同 origin 的 `hashchange` 邀请切换：同一接收标签页可从 Room A 切换到 Room B，再切回 A；旧 viewer 被正常结束，新 Room 收到 `pending`，sessionStorage 更新到当前邀请且 token 继续从地址栏移除。
+- 真实 MV3 扩展 smoke 将 A → B → A 作为回归场景，loopback 与 LAN HTTP 均通过，原有刷新重连、viewer 替换、尺寸/输入/recapture 路径继续通过。
+- 现场复现到便携/指纹 Chromium 在 Windows Public 网络上：TCP 18787 和 WebSocket 信令正常，双方都停在“正在连接”，但跨机器 WebRTC UDP 未建立；给实际浏览器 EXE 增加 `Inbound + UDP + LocalSubnet + Public` 规则后，原分享链接恢复连接。
+- 防火墙恢复后重新启用 Ant Browser 的 `--disable-non-proxied-udp`，Share My Window 扩展 offscreen 的真实 PeerConnection 仍保持 `connectionState=connected`、`iceConnectionState=connected`，并选择分享机局域网地址的 UDP host candidate。相同策略下普通网页 `RTCPeerConnection({iceServers: []})` 探针不产生 candidate，说明浏览器页面与扩展上下文行为不能简单等同。
+- 文档因此明确区分：服务端 TCP 18787 防火墙规则和分享浏览器动态 UDP WebRTC 规则是两件独立事情；`scripts/configure-firewall.ps1` 仍只管理服务 EXE 的 TCP 规则。
+- 0.2.3 release gate：Rust 14 项测试、fmt、clippy 全部通过；Node 36 项通过；真实扩展 loopback 与 LAN HTTP、浏览器 LAN HTTP smoke 均通过，且显式使用 0.2.3 隔离构建 EXE，避免误测旧内嵌接收页。
+
 ## 0.2.2 重连、视频策略与图片剪贴板
 
 日期：2026-09-29。Windows 开发测试环境；Rust/Cargo 1.94、Node 24、Chrome 153。
