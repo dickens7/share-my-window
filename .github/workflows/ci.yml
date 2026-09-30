@@ -14,6 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux:
+    name: Linux static server
+    uses: ./.github/workflows/linux-static.yml
   windows:
     name: Windows - Rust and Node regression
     runs-on: windows-latest

@@ -47,6 +47,12 @@ On initial deployment or after moving the executable, run once from an **adminis
 
 This helper only allows TCP 18787 for the server executable from the local subnet. WebRTC media uses random UDP ports owned by the browser process. If the host uses a portable/fingerprint Chromium build and Windows classifies the network as Public, separately allow inbound UDP from `LocalSubnet` for the **actual browser executable**. A common symptom is that HTTP/WebSocket signaling works and both sides remain at “connecting”, but WebRTC never becomes connected. Proxy browsers should connect directly to the service's LAN IP. Commands and troubleshooting are in the Chinese [runbook](docs/RUNBOOK.md).
 
+## Linux static server
+
+A **Linux x86_64 / amd64 musl** server-only tar.gz and SHA256 are supported. Receiver assets are embedded; the runtime machine needs no Rust, Node.js, browser, glibc or OpenSSL shared library. The sharing computer still uses the Chromium extension. Linux does not implement the Windows image clipboard bridge, and the server is not a TURN relay.
+
+See [Linux deployment and build instructions](docs/LINUX.md). Build with `node scripts/package-linux.mjs` on Linux/WSL. CI retains Windows checks and adds Linux static builds, live server regressions, ELF validation and an unprivileged empty-chroot smoke test. A separate release workflow can append assets to an existing tag without changing it.
+
 ## Build and test
 
 ```powershell
@@ -56,7 +62,7 @@ cargo build --release --locked
 .\target\release\share-my-window.exe
 ```
 
-Load `extension` from the repository. No npm install or frontend bundler is required. Windows is the supported development and release target; the recorded validation used Rust 1.94, Node 24, and Chrome 153.
+Load `extension` from the repository. No npm install or frontend bundler is required. Windows remains the desktop validation target; Linux x86_64 musl is also supported for the standalone server. Browser validation used Rust 1.94, Node 24, and Chrome 153.
 
 ```powershell
 node scripts/verify.mjs

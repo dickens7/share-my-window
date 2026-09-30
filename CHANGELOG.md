@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add Linux x86_64 musl server-only packaging with SHA256, embedded assets, source/build identity and dependency notices.
+- Add reusable Linux static CI, Rust/Node/HTTP/WS/TLS regressions, ELF checks and an unprivileged empty-chroot smoke test; support manual builds and appending Linux assets to exact existing release tags without moving them or overwriting Windows assets.
+- Document remote Linux deployment and the unsupported Windows image clipboard bridge on Linux.
+
 ## 0.3.0 — 2026-09-30
 
 - Share multiple existing tabs simultaneously, with independent rooms, links, capture streams, input queues, viewport sizing, diagnostics and per-tab badges.

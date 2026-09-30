@@ -11,14 +11,14 @@ function capture(command, args) {
   return result.stdout;
 }
 
-export function writeThirdPartyNotices(destination) {
-  const host = /^host: (.+)$/m.exec(capture('rustc', ['-vV']))?.[1]?.trim();
+export function writeThirdPartyNotices(destination, target) {
+  const host = target || /^host: (.+)$/m.exec(capture('rustc', ['-vV']))?.[1]?.trim();
   if (!host) throw new Error('Could not determine the native Rust target.');
   const metadata = JSON.parse(capture('cargo', ['metadata', '--locked', '--format-version', '1', '--filter-platform', host]));
   const packages = metadata.packages.filter(pkg => pkg.source).sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`));
   const output = [
     '# Third-party notices', '',
-    `Native target: ${host}. Generated from Cargo.lock; includes runtime, build, and test dependencies.`,
+    `Build target: ${host}. Generated from Cargo.lock; includes runtime, build, and test dependencies.`,
     'Dependency license expressions and the license/notice texts supplied with each crate follow. The project MIT license does not replace these dependency terms.', '',
   ];
   for (const pkg of packages) {

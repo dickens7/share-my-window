@@ -11,7 +11,8 @@
     "test:server": "node --test tests/server.test.mjs",
     "verify": "node scripts/verify.mjs",
     "verify:browser": "node scripts/verify.mjs --browser",
-    "package:windows": "node scripts/package.mjs"
+    "package:windows": "node scripts/package.mjs",
+    "package:linux": "node scripts/package-linux.mjs"
   },
   "license": "MIT",
   "repository": {

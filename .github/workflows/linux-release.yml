@@ -1,0 +1,76 @@
+name: Publish Linux server
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to supplement (for example v0.3.0); never moved or recreated
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/linux-static.yml
+    with:
+      source-ref: ${{ format('refs/tags/{0}', inputs.tag || github.event.release.tag_name) }}
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified Linux archive
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: linux-x86_64-musl
+          path: dist
+      - name: Verify source identity and append assets without overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          SOURCE_COMMIT: ${{ needs.build.outputs.commit }}
+          VERSION: ${{ needs.build.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$RELEASE_TAG" == "v$VERSION" ]]
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG")
+          object=$(jq -r .object.sha <<< "$ref")
+          if [[ $(jq -r .object.type <<< "$ref") == tag ]]; then
+            object=$(gh api "repos/$GH_REPO/git/tags/$object" --jq .object.sha)
+          fi
+          [[ "$object" == "$SOURCE_COMMIT" ]]
+          gh release view "$RELEASE_TAG" --json assets > release.json
+          cd dist
+          archives=(share-my-window-*-linux-x86_64-musl-*.tar.gz)
+          [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
+          archive=${archives[0]}
+          sha256sum -c "$archive.sha256"
+          tar -xOf "$archive" "${archive%.tar.gz}/BUILD-INFO.json" > build.json
+          jq -e --arg commit "$SOURCE_COMMIT" --arg version "$VERSION" \
+            '.commit == $commit and .version == $version and .dirty == false and .toolingDirty == false and .static == true and .target == "x86_64-unknown-linux-musl"' build.json
+          for file in "$archive" "$archive.sha256"; do
+            expected="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            count=$(jq --arg name "$file" '[.assets[] | select(.name == $name)] | length' ../release.json)
+            if [[ "$count" == 1 ]]; then
+              actual=$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .digest' ../release.json)
+              [[ "$actual" == "$expected" ]] || { echo "Existing asset differs; refusing to overwrite $file"; exit 1; }
+              echo "Already uploaded and hash matches: $file"
+            elif [[ "$count" == 0 ]]; then
+              gh release upload "$RELEASE_TAG" "$file"
+            else
+              echo "Ambiguous existing asset: $file"; exit 1
+            fi
+          done

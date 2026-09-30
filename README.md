@@ -47,6 +47,12 @@ $env:SWM_PUBLIC_ORIGIN = "http://192.168.1.20:18787" # 替换为分享电脑的 
 
 该脚本只放行服务端 EXE 的 TCP 18787，默认来源为本地子网，支持 `-WhatIf` 和 `-Remove`。WebRTC 视频使用浏览器自身的随机 UDP 端口；如果分享端使用便携 Chromium / 指纹浏览器且 Windows 网络被标记为 Public，还需要给**实际浏览器 EXE**单独允许来自 `LocalSubnet` 的入站 UDP。典型症状是服务网页和 WebSocket 正常、双方都显示“正在连接”，但视频始终不进入“已连接”。使用代理浏览器时，将服务的局域网 IP 设置为直连。完整命令和排障步骤见 [运行手册](docs/RUNBOOK.md)。
 
+## Linux 静态服务端
+
+提供 **Linux x86_64 / amd64 musl** 的 server-only `tar.gz` 和 SHA256 校验文件；运行机不需要 Rust、Node.js、浏览器或系统 OpenSSL 动态库。服务可与分享电脑分开部署，分享端仍使用 Chromium 扩展。Linux 不支持现有 Windows 图片剪贴板桥接，普通输入和信令不受影响；服务也不是 TURN 中继。
+
+下载、环境变量、静态构建及 Actions 补包方法见 [Linux 运行与构建说明](docs/LINUX.md)。本地 Linux/WSL 使用 `node scripts/package-linux.mjs`；CI 在 Windows 检查之外构建、测试并上传 Linux 静态包，Release 工作流支持自动或手动上传。
+
 ## 从源码运行
 
 ```powershell

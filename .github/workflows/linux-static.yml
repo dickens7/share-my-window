@@ -1,0 +1,97 @@
+name: Linux static server
+
+on:
+  workflow_call:
+    inputs:
+      source-ref:
+        description: Source commit or ref; defaults to the triggering commit
+        type: string
+        default: ''
+    outputs:
+      commit:
+        value: ${{ jobs.build.outputs.commit }}
+      version:
+        value: ${{ jobs.build.outputs.version }}
+  workflow_dispatch:
+    inputs:
+      source-ref:
+        description: Source ref to build (for example refs/tags/v0.3.0); blank uses this commit
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Linux x86_64 musl - static server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.package.outputs.commit }}
+      version: ${{ steps.package.outputs.version }}
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - name: Check out build tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: tooling
+          persist-credentials: false
+      - name: Check out exact server source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Install musl build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools binutils
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustup target add x86_64-unknown-linux-musl
+      - name: Check Rust and test the musl target
+        working-directory: source
+        run: |
+          cargo fmt --check
+          cargo test --locked --target x86_64-unknown-linux-musl
+          cargo clippy --locked --target x86_64-unknown-linux-musl --all-targets -- -D warnings
+      - name: Build and package the static server
+        id: package
+        run: node tooling/scripts/package-linux.mjs --source source
+      - name: Run Node and live server regressions against the static binary
+        working-directory: source
+        env:
+          SWM_TEST_BINARY: ${{ steps.package.outputs.binary }}
+          SWM_TEST_SERVER: ${{ steps.package.outputs.binary }}
+          SWM_TEST_EXPECTED_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          node --test tests/*.test.mjs
+          node --test "$GITHUB_WORKSPACE/tooling/tests/static-elf.test.mjs"
+      - name: Check linkage and run the archive in an empty chroot
+        env:
+          BINARY: ${{ steps.package.outputs.binary }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          file "$BINARY"
+          readelf -lW "$BINARY"
+          readelf -dW "$BINARY"
+          node tooling/scripts/test-linux-package.mjs "$ARCHIVE"
+      - name: Upload Linux server and checksum
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-x86_64-musl
+          path: |
+            ${{ steps.package.outputs.archive }}
+            ${{ steps.package.outputs.archive }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
