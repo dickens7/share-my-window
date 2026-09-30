@@ -39,7 +39,7 @@ writeFileSync(join(output, 'START-HERE.txt'), [
   'The public address is inferred from the system route. On multi-adapter/VPN machines, set SWM_PUBLIC_ORIGIN=http://your-LAN-IP:18787 if needed.',
   'Set the service address and connection token in the extension, click Start sharing, then copy the link.',
   'Share A and B separately: each tab has its own link and receiver. Unshared C stays local. Use the popup list to stop one tab without stopping the others.',
-  'Upgrading from 0.2.3: load/reload the 0.3.0 extension and create new links. The existing 0.2.3 server is compatible with multi-tab sharing.',
+  'Upgrading to 0.4: reload the included sharing extension, allow clipboardWrite, and create new links. Image paste runs locally in the host browser; the server no longer writes a clipboard. See docs/HOST_CLIPBOARD.md.',
   'The viewer opens the link and controls immediately. Click the displayed page to type, including IME. No approval or control switches.',
   'Video fills the receiver window; page layout, capture size and DPR follow automatically. Use the top toolbar or F11 for browser fullscreen.',
   'Upgrading from 0.1: restart the server, reload the included extension and create a new link. Both sides must be updated.',

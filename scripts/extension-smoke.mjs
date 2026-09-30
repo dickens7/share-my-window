@@ -58,22 +58,22 @@ try {
  await mkdir('.local',{recursive:true});
  const probe=createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));const port=probe.address().port;await new Promise(r=>probe.close(r));
  const ip=lan?(process.env.SWM_TEST_LAN_IP||Object.values(networkInterfaces()).flat().find(x=>x?.family==='IPv4'&&!x.internal&&!x.address.startsWith('169.254.'))?.address):'127.0.0.1';
- assert.ok(ip,'No LAN address'); const origin=`http://${ip}:${port}`,admin='tab-capture-fixture-'.repeat(4);
+ assert.ok(ip,'No LAN address'); const origin=process.env.SWM_TEST_REMOTE_ORIGIN||`http://${ip}:${port}`,admin=process.env.SWM_TEST_REMOTE_ADMIN||'tab-capture-fixture-'.repeat(4);
  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('SWM_')));
  Object.assign(env,{SWM_BIND:`0.0.0.0:${port}`,SWM_PUBLIC_ORIGIN:origin,SWM_ADMIN_TOKEN:admin});
- server=spawn(process.env.SWM_TEST_BINARY||resolve('target/debug/share-my-window.exe'),[],{env,stdio:'ignore',windowsHide:true});
- await waitFor(async()=>(await fetch(origin+'/health')).ok,'test service');
+ if (!process.env.SWM_TEST_REMOTE_ORIGIN) server=spawn(process.env.SWM_TEST_BINARY||resolve('target/debug/share-my-window'+(process.platform==='win32'?'.exe':'')),[],{env,stdio:'ignore',windowsHide:true});
+ report.server=await waitFor(async()=>{const r=await fetch(origin+'/health');return r.ok?await r.json():null;},'test service'); report.hostPlatform=process.platform;
  const extArg=process.argv.indexOf('--extension');const extension=join(profile,'extension');
  await cp(resolve(extArg>=0?process.argv[extArg+1]:'extension'),extension,{recursive:true});
  const manifest=JSON.parse(await readFile(join(extension,'manifest.json'),'utf8'));
  report.extensionVersion=manifest.version;
  const publicKey=generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'});
- manifest.key=publicKey.toString('base64');manifest.host_permissions=[`http://${ip}/*`];await writeFile(join(extension,'manifest.json'),JSON.stringify(manifest));
+ manifest.key=publicKey.toString('base64');manifest.host_permissions=[`${new URL(origin).protocol}//${new URL(origin).hostname}/*`];await writeFile(join(extension,'manifest.json'),JSON.stringify(manifest));
  const testId=createHash('sha256').update(publicKey).digest('hex').slice(0,32).replace(/[0-9a-f]/g,x=>String.fromCharCode(97+parseInt(x,16)));
  const native=process.argv.includes('--native-landscape')?'1400,900':'960,1100';
  const flags=['--no-first-run','--no-default-browser-check','--disable-sync','--disable-background-networking','--enable-unsafe-extension-debugging',`--allowlisted-extension-id=${testId}`,'--remote-debugging-port=0',`--user-data-dir=${profile}`,`--window-size=${native}`,'about:blank'];
  if(!headed)flags.unshift('--headless=new');
- browser=spawn(process.env.SWM_TEST_BROWSER||'C:/Program Files/Google/Chrome/Application/chrome.exe',flags,{stdio:'ignore',windowsHide:true});
+ browser=spawn(process.env.SWM_TEST_BROWSER||(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/google-chrome'),flags,{stdio:'ignore',windowsHide:true});
  const endpoint=await waitFor(async()=>{const l=(await readFile(join(profile,'DevToolsActivePort'),'utf8')).trim().split(/\r?\n/);return `ws://127.0.0.1:${l[0]}${l[1]}`;},'test browser');
  control=new CDP(await websocket(endpoint));report.browser=await control.command('Browser.getVersion');
  const {id}=await control.command('Extensions.loadUnpacked',{path:extension});
@@ -189,4 +189,4 @@ try {
  report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');check('Host stop cleans capture tracks and restores the source viewport');report.passed=true;
  }
 } catch(error){report.passed=false;report.error=error.stack;if(source)report.sourceAfter=await source.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})').catch(()=>null);console.error('RESTORE',JSON.stringify({before:report.sourceBefore,after:report.sourceAfter}));process.exitCode=1;console.error('FAIL',error.stack);if(viewer){report.actual=await viewer.evaluate("({width:innerWidth,height:innerHeight,video:[document.querySelector('#video').videoWidth,document.querySelector('#video').videoHeight],notice:document.querySelector('#notice').textContent})").catch(()=>null);console.error('ACTUAL',JSON.stringify(report.actual));}}
-finally{alternateHost?.close();if(control){await control.command('Browser.close').catch(()=>{});control.ws.close();}if(browser?.pid)await new Promise(r=>spawn('taskkill',['/PID',String(browser.pid),'/T','/F'],{stdio:'ignore',windowsHide:true}).on('close',r));server?.kill();await delay(250);await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{});report.finishedAt=new Date().toISOString();await writeFile(`.local/capture-${report.mode}${lan?'-lan':''}${process.argv.includes('--multi-tab')?'-multi':''}.json`,JSON.stringify(report,null,2));}
+finally{alternateHost?.close();if(control){await control.command('Browser.close').catch(()=>{});control.ws.close();}if(browser?.pid&&process.platform==='win32')await new Promise(r=>spawn('taskkill',['/PID',String(browser.pid),'/T','/F'],{stdio:'ignore',windowsHide:true}).on('close',r));if(process.platform!=='win32')browser?.kill();server?.kill();await delay(250);await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{});report.finishedAt=new Date().toISOString();await writeFile(`.local/capture-${report.mode}${lan?'-lan':''}${process.argv.includes('--multi-tab')?'-multi':''}.json`,JSON.stringify(report,null,2));}

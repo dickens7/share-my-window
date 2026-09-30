@@ -1,5 +1,21 @@
 # 测试记录
 
+## 0.4.0 分享端图片粘贴（开发版，未发布）
+
+2026-09-30：删除 server 的 Windows DIB/OS 剪贴板实现，迁入分享端扩展；新增 clipboardWrite，不申请 clipboardRead、不安装本地助手。既有 Release 未修改。
+
+Windows Chrome 153.0.8010.54 的真实双 tab 场景通过：PNG/JPEG/WebP 经生产 DataChannel 到达后台 A/B，源页面收到 isTrusted=true 的原生 PNG paste 文件，8×8 实际像素分别匹配 A/B，不串台；前台 C 保持选中且内容未变。未阻止默认粘贴，contenteditable 的原生插图在临时 iframe/Blob 清理后仍可显示。监测 offscreen 网络，图片期间无 HTTP POST。
+
+独立 WSL Linux musl 0.4.0 server + Windows 分享端同样通过上述完整双 tab 图片场景。服务在独立 Linux 环境，不访问 Windows 系统剪贴板；没有替换日常服务进程。这验证了跨操作系统职责分离，但不是两台物理机器的网络验收。
+
+完整 `node scripts/verify.mjs --browser --tab-capture --multi-tab --lan-http` 通过，Rust 14 项及原有浏览器输入、重连、横竖/HiDPI、像素/点击、LAN HTTP 均无回归。新增单元回归覆盖完整图片校验、容量预留、关闭清理、内部 jobId、后续输入排队及导航/接收者更换/停止时取消；补充边界用例后的 Node 全量 48 项通过。
+
+复现：`node scripts/extension-smoke.mjs --headed --multi-tab --clipboard`；分离服务使用 SWM_TEST_REMOTE_ORIGIN / SWM_TEST_REMOTE_ADMIN 指向隔离测试服务。Linux Actions 新增 Xvfb 下相同的原生浏览器图片场景，单独于无桌面静态 server 的 chroot 检查。
+
+本地记录：`.local/host-clipboard-first.log`、`.local/host-clipboard-multi-windows.log`、`.local/host-clipboard-cross-linux.log`、`.local/host-clipboard-final-verify.log`、`.local/host-clipboard-node-final.log`。图片端点退役回归在 Windows/Linux 使用同一条 HTTP 410 断言。
+
+未声称原生 Wayland、Ant/Roxy、macOS、复杂网站编辑器、最小化长期运行或其他应用并发修改 OS 剪贴板全部通过。剪贴板仍是分享端全局资源；权限与实现细节见 [HOST_CLIPBOARD.md](HOST_CLIPBOARD.md)。
+
 ## 0.3.0 多标签页独立分享
 
 验证日期：2026-09-29 至 2026-09-30。Windows，真实 Chrome 153.0.8010.54；使用临时独立配置与随机端口，不替换日常浏览器配置或正在运行的服务。

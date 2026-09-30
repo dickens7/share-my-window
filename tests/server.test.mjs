@@ -144,3 +144,14 @@ test('owner disconnect ends the viewer connection', async () => {
   host.ws.close();
   assert.equal((await viewer.next('closed')).reason, 'peer-disconnected');
 });
+
+test('retired clipboard endpoint never performs a server desktop operation', async () => {
+  const r = await room();
+  const response = await fetch(origin + '/api/rooms/' + r.room + '/clipboard', {
+    method: 'POST', headers: { Authorization: `Bearer ${r.hostToken}`, 'Content-Type': 'application/x-windows-dib' },
+    body: new Uint8Array(44),
+  });
+  assert.equal(response.status, 410);
+  assert.equal((await response.json()).error, 'clipboard-moved-to-host');
+  assert.equal((await fetch(origin + '/health')).status, 200);
+});

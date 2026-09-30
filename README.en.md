@@ -49,7 +49,7 @@ This helper only allows TCP 18787 for the server executable from the local subne
 
 ## Linux static server
 
-A **Linux x86_64 / amd64 musl** server-only tar.gz and SHA256 are supported. Receiver assets are embedded; the runtime machine needs no Rust, Node.js, browser, glibc or OpenSSL shared library. The sharing computer still uses the Chromium extension. Linux does not implement the Windows image clipboard bridge, and the server is not a TURN relay.
+A **Linux x86_64 / amd64 musl** server-only tar.gz and SHA256 are supported. Receiver assets are embedded; the runtime machine needs no Rust, Node.js, browser, glibc or OpenSSL shared library. The sharing computer still uses the Chromium extension. Extension 0.4.0 performs image paste in the sharing browser, independent of the server OS. No server-side desktop or clipboard helper is required. The server is not a TURN relay; see [host clipboard](docs/HOST_CLIPBOARD.md) for permissions and limits.
 
 See [Linux deployment and build instructions](docs/LINUX.md). Build with `node scripts/package-linux.mjs` on Linux/WSL. CI retains Windows checks and adds Linux static builds, live server regressions, ELF validation and an unprivileged empty-chroot smoke test. A separate release workflow can append assets to an existing tag without changing it.
 
@@ -75,11 +75,11 @@ node scripts/package.mjs
 
 ## Architecture and current limits
 
-Original tab → MV3 extension (`tabCapture` and page-scoped input) → WebRTC video / DataChannel → receiver webpage. The Rust process provides signaling, the embedded receiver assets, and a restricted Windows-host clipboard writer for image paste; it still does not relay video media.
+Original tab → MV3 extension (`tabCapture` and page-scoped input) → WebRTC video / DataChannel → receiver webpage. The Rust process provides signaling, the embedded receiver assets, but never writes an OS clipboard. Video and clipboard images travel browser-to-browser, not through server HTTP endpoints.
 
-**Current version: 0.3.0.** Multiple existing tabs can be shared simultaneously, each with an independent link and one active receiver. Start sharing on A, then on B; leave C unshared. Stopping A or refreshing receiver A does not end B. Newly opened tabs are not shared automatically. Arbitrary Windows applications, audio, remote file upload, and native browser menus are not supported.
+**Source version: 0.4.0 (unreleased).** Multiple existing tabs can be shared simultaneously, each with an independent link and one active receiver. Start sharing on A, then on B; leave C unshared. Stopping A or refreshing receiver A does not end B. Newly opened tabs are not shared automatically. Arbitrary Windows applications, audio, remote file upload, and native browser menus are not supported.
 
-Image clipboard write-and-paste transactions are serialized across sessions in one extension instance; queued work is rejected when its session ends or receiver generation changes. The OS clipboard is still shared with other applications and browser profiles/extension instances, and its previous contents are not restored. Independent sharing does not isolate website accounts, cookies or same-origin storage. Browser-specific behavior, complex editors, native Windows IME UI, and multi-machine deployments require their own validation; see the [test report](docs/TEST_REPORT.md).
+Host-browser image paste requires clipboardWrite (not clipboardRead). Image clipboard write-and-paste transactions are serialized across sessions in one extension instance; queued work is rejected when its session ends or receiver generation changes. The OS clipboard is still shared with other applications and browser profiles/extension instances, and its previous contents are not restored. Independent sharing does not isolate website accounts, cookies or same-origin storage. Browser-specific behavior, complex editors, native Windows IME UI, and multi-machine deployments require their own validation; see the [test report](docs/TEST_REPORT.md).
 
 Viewport synchronization changes the original page's layout without moving the host OS window or injecting global mouse/keyboard events. Anyone with the sharing link can operate that signed-in page. HTTP does not encrypt the webpage or signaling; use a trusted network and recipient, or configure optional TLS.
 

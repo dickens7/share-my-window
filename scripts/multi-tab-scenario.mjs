@@ -1,6 +1,7 @@
 // Real extension scenario, invoked by extension-smoke.mjs --multi-tab.
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { clipboardScenario } from './clipboard-scenario.mjs';
 export async function multiTabScenario({ control, attach, waitFor, origin, admin, id, check, report }) {
   const pages = {}, shares = {}, viewers = {};
   for (const name of ['A', 'B', 'C']) {
@@ -72,6 +73,7 @@ export async function multiTabScenario({ control, attach, waitFor, origin, admin
     }, 'correct tab pixel ' + name);
   }
   check('Decoded video pixels identify A and B, even with C selected in the host browser');
+  if (process.argv.includes('--clipboard')) await clipboardScenario({pages,viewers,popup,control,attach,waitFor,check});
   const streamB = await viewers.B.evaluate("document.querySelector('#video').srcObject.id");
   await viewers.A.command('Page.reload', { ignoreCache: true });
   await waitFor(() => viewers.A.evaluate("document.querySelector('#video').videoWidth>0&&document.querySelector('#placeholder').hidden"), 'A reconnect');

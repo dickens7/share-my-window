@@ -85,6 +85,16 @@ jobs:
           readelf -lW "$BINARY"
           readelf -dW "$BINARY"
           node tooling/scripts/test-linux-package.mjs "$ARCHIVE"
+      - name: Test host-browser image paste on Linux
+        if: hashFiles('source/extension/host-clipboard.js') != ''
+        working-directory: source
+        env:
+          SWM_TEST_BINARY: ${{ steps.package.outputs.binary }}
+          SWM_TEST_BROWSER: /usr/bin/google-chrome
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          test -x "$SWM_TEST_BROWSER"
+          xvfb-run -a node scripts/extension-smoke.mjs --headed --multi-tab --clipboard
       - name: Upload Linux server and checksum
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

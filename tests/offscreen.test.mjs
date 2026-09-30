@@ -70,12 +70,9 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     firstClipboard.onmessage({data:JSON.stringify({type:'clipboard-start',id:'clip-1',mime:'image/png',size:3})});
     firstClipboard.onmessage({data:new Uint8Array([1,2,3]).buffer});
     firstClipboard.onmessage({data:JSON.stringify({type:'clipboard-end',id:'clip-1'})});await delay(5);
-    assert.equal(clipboardPosts.length,1);
-    assert.match(clipboardPosts[0].url,/\/api\/rooms\/a{64}\/clipboard$/);
-    const dib=new Uint8Array(clipboardPosts[0].options.body);
-    assert.equal(new DataView(dib.buffer,dib.byteOffset,dib.byteLength).getUint32(0,true),40);
-    assert.deepEqual([...dib.slice(40,44)],[0,0,255,255]);
-    assert.ok(notifications.some(m=>m.command==='clipboard-paste'));
+    assert.equal(clipboardPosts.length,0,'images must stay in the host browser');
+    const intent=notifications.find(m=>m.command==='clipboard-paste');
+    assert.ok(intent); assert.match(intent.jobId,/^[a-f0-9-]{36}$/); assert.equal(intent.generation,1);
     socket.onmessage({data:JSON.stringify({type:'pending'})});await delay(5);
     assert.equal(firstControl.readyState,'closed');assert.equal(firstClipboard.readyState,'closed');
     socket.onmessage({data:JSON.stringify({type:'approved'})});await delay(5);

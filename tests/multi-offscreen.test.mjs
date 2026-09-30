@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 
-test('two media sessions isolate recapture, peers and complete clipboard transactions', async () => {
+test('two media sessions isolate recapture, peers and local image intents', async () => {
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const old = Object.fromEntries(['chrome', 'WebSocket', 'RTCPeerConnection', 'document', 'createImageBitmap', 'fetch'].map(k => [k, globalThis[k]]));
   const id = 'a'.repeat(32), sockets = [], peers = [], tracks = [], messages = [], operations = [];
@@ -17,7 +17,7 @@ test('two media sessions isolate recapture, peers and complete clipboard transac
       if (m.command === 'approved') await rpc(m.sessionId, 'gate', { gate: { type: 'gate', generation: 1, enabled: true } });
       if (m.command === 'clipboard-paste') {
         operations.push('paste-' + m.sessionId); assert.equal(m.generation, 1);
-        if (holdPaste) await new Promise(resolve => { releasePaste = resolve; });
+        if (holdPaste && m.sessionId === 'A') await new Promise(resolve => { releasePaste = resolve; });
       }
       return { ok: true, value: { alive: true } };
     } } };
@@ -43,7 +43,7 @@ test('two media sessions isolate recapture, peers and complete clipboard transac
   };
   globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
   globalThis.document = { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray([255, 0, 0, 255]) }) }) }) };
-  globalThis.fetch = async url => { operations.push('write-' + new URL(url).pathname.split('/')[3]); return { ok: true }; };
+  globalThis.fetch = async () => { assert.fail('Clipboard must not use server HTTP'); };
   const clipboard = (peer, name) => {
     const c = peer.channels.find(c => c.label === 'clipboard');
     c.onmessage({ data: JSON.stringify({ type: 'clipboard-start', id: name, mime: 'image/png', size: 1 }) });
@@ -68,14 +68,14 @@ test('two media sessions isolate recapture, peers and complete clipboard transac
     assert.deepEqual(messages.filter(m => m.command === 'input').map(m => [m.sessionId, m.raw]), [['A', 'from-A'], ['B', 'from-B']]);
     holdPaste = true; clipboard(peers[0], 'first-A'); await until(() => Boolean(releasePaste));
     clipboard(peers[1], 'first-B'); await delay(20);
-    assert.deepEqual(operations, ['write-A', 'paste-A'], 'B must wait for A paste, not just A clipboard write');
+    assert.deepEqual(operations, ['paste-A', 'paste-B'], 'each intent is routed to its own controller');
     holdPaste = false; releasePaste(); releasePaste = null;
-    await until(() => operations.length === 4);
-    assert.deepEqual(operations, ['write-A', 'paste-A', 'write-B', 'paste-B']);
+    await delay(10);
+    assert.ok(messages.filter(m => m.command === 'clipboard-paste').every(m => /^[a-f0-9-]{36}$/.test(m.jobId)));
     holdPaste = true; clipboard(peers[0], 'second-A'); await until(() => Boolean(releasePaste));
     clipboard(peers[1], 'cancel-B'); await rpc('B', 'stop');
     holdPaste = false; releasePaste(); releasePaste = null; await delay(20);
-    assert.equal(operations.filter(x => x === 'write-B').length, 1, 'queued clipboard work is canceled with its session');
+    assert.equal(operations.filter(x => x === 'paste-B').length, 1, 'queued clipboard work is canceled with its session');
     assert.equal(peers[1].closed, true); assert.equal(peers[0].closed, undefined);
     assert.equal(peers[0].track.readyState, 'live'); await rpc('A', 'stop');
     assert.ok(tracks.every(t => t.readyState === 'ended'));

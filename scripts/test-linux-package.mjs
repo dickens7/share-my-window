@@ -17,7 +17,7 @@ function run(command, args) {
   if (r.error || r.status !== 0) throw new Error(r.error?.message || r.stderr || `${command} failed`);
   return r.stdout;
 }
-const expected = ['share-my-window', 'LICENSE', 'README.md', 'MUSL-COPYRIGHT.txt', 'THIRD_PARTY_NOTICES.md', 'BUILD-INFO.json', 'SHA256SUMS.txt'];
+const expected = ['share-my-window', 'LICENSE', 'README.md', 'HOST_CLIPBOARD.md', 'MUSL-COPYRIGHT.txt', 'THIRD_PARTY_NOTICES.md', 'BUILD-INFO.json', 'SHA256SUMS.txt'];
 const members = run('tar', ['-tzf', archive]).trim().split('\n');
 assert.ok(members.every(p => p === name + '/' || expected.some(f => p === name + '/' + f)), 'Unexpected archive entry');
 const temporary = mkdtempSync(join(tmpdir(), 'swm-static-')); chmodSync(temporary, 0o755);

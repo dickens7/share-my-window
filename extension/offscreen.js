@@ -1,8 +1,8 @@
 import { captureConstraints, stopCapture } from './capture.js';
+import { pasteHostImage } from './host-clipboard.js';
+import { receiveClipboard } from './clipboard-transfer.js';
 
 const active = new Map();
-// The native clipboard is shared by all sessions in this extension instance.
-let clipboardChain = Promise.resolve();
 const workerUrl = chrome.runtime.getURL('worker.js');
 async function notify(s, command, extra = {}) {
   const response = await chrome.runtime.sendMessage({ target: 'worker', sessionId: s.id, command, ...extra });
@@ -19,6 +19,7 @@ function sendGate(s) {
 function closePeer(s) {
   if (!s) return;
   s.peerGeneration = (s.peerGeneration || 0) + 1;
+  s.clipboardReceiver?.close(); s.clipboardReceiver = null;
   clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); clearInterval(s.statsTimer);
   s.negotiationTimer = null; s.disconnectTimer = null; s.statsTimer = null; s.statsPrevious = null; s.pendingIce = [];
   for (const channel of [s.channel, s.clipboardChannel]) {
@@ -143,83 +144,36 @@ function startStats(s, generation) {
   void sampleStats(s, generation);
   s.statsTimer = setInterval(() => void sampleStats(s, generation), 1500);
 }
-const MAX_CLIPBOARD_IMAGE = 16 * 1024 * 1024;
-const MAX_CLIPBOARD_PIXELS = 16 * 1024 * 1024;
-const CLIPBOARD_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-async function clipboardDib(blob) {
-  const bitmap = await createImageBitmap(blob);
-  try {
-    const { width, height } = bitmap, pixels = width * height;
-    if (!width || !height || !Number.isSafeInteger(pixels) || pixels > MAX_CLIPBOARD_PIXELS) {
-      throw new Error('剪贴板图片尺寸过大。');
-    }
-    const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true }); if (!ctx) throw new Error('无法处理剪贴板图片。');
-    ctx.drawImage(bitmap, 0, 0);
-    const rgba = ctx.getImageData(0, 0, width, height).data, imageBytes = pixels * 4;
-    const buffer = new ArrayBuffer(40 + imageBytes), view = new DataView(buffer), dib = new Uint8Array(buffer);
-    view.setUint32(0, 40, true); view.setInt32(4, width, true); view.setInt32(8, height, true);
-    view.setUint16(12, 1, true); view.setUint16(14, 32, true); view.setUint32(16, 0, true);
-    view.setUint32(20, imageBytes, true);
-    for (let y = 0; y < height; y++) {
-      const src = y * width * 4, dst = 40 + (height - 1 - y) * width * 4;
-      for (let x = 0; x < width; x++) {
-        const si = src + x * 4, di = dst + x * 4;
-        dib[di] = rgba[si + 2]; dib[di + 1] = rgba[si + 1]; dib[di + 2] = rgba[si]; dib[di + 3] = rgba[si + 3];
-      }
-    }
-    return dib;
-  } finally { bitmap.close?.(); }
+function setupClipboardChannel(s, channel, peerGeneration) {
+  s.clipboardReceiver = receiveClipboard(channel, {
+    current: () => active.get(s.id) === s && s.peerGeneration === peerGeneration && s.gate.enabled,
+    epoch: () => s.gate.generation,
+    notice: text => sendFeedback(s, { type: 'notice', text }),
+    deliver: async (blob, generation) => {
+      const job = { id: crypto.randomUUID(), blob, generation, committed: false };
+      job.valid = () => {
+        if (active.get(s.id) !== s || s.peerGeneration !== peerGeneration || !s.gate.enabled
+          || s.gate.generation !== generation || s.clipboardJob !== job) throw new Error('图片粘贴的接收会话已失效。');
+      };
+      s.clipboardJob = job;
+      try {
+        job.valid();
+        await notify(s, 'clipboard-paste', { jobId: job.id, generation });
+        job.valid(); sendFeedback(s, { type: 'notice', text: '图片已交给共享页面。' });
+      } finally { if (s.clipboardJob === job) s.clipboardJob = null; }
+    },
+  });
 }
-function writeClipboardImage(s, transfer, peerGeneration) {
-  const generation = s.gate.generation;
-  const valid = () => {
-    if (active.get(s.id) !== s || s.peerGeneration !== peerGeneration || !s.gate.enabled || s.gate.generation !== generation) {
-      throw new Error('图片粘贴的接收会话已失效。');
-    }
-  };
-  const operation = async () => {
-    valid();
-    if (!s.server || !s.room?.room || !s.room?.hostToken) throw new Error('分享会话尚未准备好。');
-    const dib = await clipboardDib(new Blob(transfer.chunks, { type: transfer.mime })); valid();
-    const response = await fetch(`${s.server}/api/rooms/${s.room.room}/clipboard`, {
-      method: 'POST', credentials: 'omit', cache: 'no-store',
-      headers: { Authorization: `Bearer ${s.room.hostToken}`, 'Content-Type': 'application/x-windows-dib' },
-      body: dib, signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) throw new Error(response.status === 501 ? '服务端平台不支持图片剪贴板。' : `写入分享端剪贴板失败（HTTP ${response.status}）。`);
-    valid(); await notify(s, 'clipboard-paste', { generation });
-    sendFeedback(s, { type: 'notice', text: '图片已粘贴到共享页面。' });
-  };
-  const task = clipboardChain.catch(() => {}).then(operation);
-  clipboardChain = task.catch(() => {}); return task;
+async function commitClipboard(s, message) {
+  const job = s.clipboardJob;
+  if (!job || job.id !== message.jobId || job.generation !== message.generation || job.committed) throw new Error('图片粘贴事务已失效。');
+  job.valid(); job.committed = true;
+  const identity = { jobId: job.id, generation: job.generation };
+  await pasteHostImage(job.blob, { valid: job.valid,
+    beforeWrite: () => notify(s, 'clipboard-ready', identity),
+    paste: () => notify(s, 'clipboard-deliver', identity) });
 }
-function setupClipboardChannel(s, channel, generation) {
-  channel.binaryType = 'arraybuffer'; let transfer = null; let chain = Promise.resolve();
-  channel.onmessage = event => {
-    chain = chain.then(async () => {
-      if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
-      if (typeof event.data === 'string') {
-        if (event.data.length > 1024) throw new Error('剪贴板消息无效。');
-        const message = JSON.parse(event.data);
-        if (message.type === 'clipboard-start') {
-          if (transfer || typeof message.id !== 'string' || message.id.length > 80 || !CLIPBOARD_IMAGE_TYPES.has(message.mime)
-            || !Number.isInteger(message.size) || message.size <= 0 || message.size > MAX_CLIPBOARD_IMAGE) throw new Error('剪贴板图片无效或过大。');
-          transfer = { id: message.id, mime: message.mime, size: message.size, received: 0, chunks: [] };
-        } else if (message.type === 'clipboard-end') {
-          if (!transfer || message.id !== transfer.id || transfer.received !== transfer.size) throw new Error('剪贴板图片不完整。');
-          const complete = transfer; transfer = null; await writeClipboardImage(s, complete, generation);
-        } else throw new Error('未知剪贴板消息。');
-      } else {
-        if (!transfer || !(event.data instanceof ArrayBuffer) || event.data.byteLength > 65536
-          || transfer.received + event.data.byteLength > transfer.size) throw new Error('剪贴板图片数据无效。');
-        transfer.received += event.data.byteLength; transfer.chunks.push(event.data);
-      }
-    }).catch(error => {
-      transfer = null; sendFeedback(s, { type: 'notice', text: error.message || '图片粘贴失败。' });
-    });
-  };
-}
+
 async function peerLost(s, generation, reason) {
   if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
   closePeer(s);
@@ -324,6 +278,7 @@ async function handle(message, sender) {
     throw new Error('媒体会话已失效。');
   }
   switch (message.command) {
+    case 'clipboard-commit': return commitClipboard(s, message);
     case 'connect': return connect(s, message);
     case 'feedback': sendFeedback(s, message.payload); return;
     case 'resize': return resizeCapture(s, message.payload);

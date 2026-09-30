@@ -1,11 +1,11 @@
-# 架构：多标签页独立共享（0.3）
+# 架构：多标签页独立共享（0.4）
 
 0.3.0 在原标签页直接共享的基础上增加多会话；保留无人工审批、直接输入与自动视口同步。
 
 ## 组件
 
 原标签页 -> 分享端 MV3 扩展 -> WebRTC 视频 / DataChannel -> 全窗口接收页。
-Rust Tokio/Axum 服务负责配对信令、连接标识、嵌入的接收端静态资源，以及 Windows 主机上的受限图片剪贴板写入；默认 HTTP `0.0.0.0:18787`，TLS 可选。视频媒体仍然只走 WebRTC 点对点，不经 Rust 转发。浏览器扩展与接收端均为原生 JavaScript ES modules。
+Rust Tokio/Axum 服务负责配对信令、连接标识、嵌入的接收端静态资源，不承担任何系统剪贴板操作；默认 HTTP `0.0.0.0:18787`，TLS 可选。视频媒体仍然只走 WebRTC 点对点，不经 Rust 转发。浏览器扩展与接收端均为原生 JavaScript ES modules。
 
 扩展 popup 默认管理当前 tabId，并列出所有正在分享的页面，提供逐页复制链接和结束操作。worker 用 tabId 索引会话、用 sessionId 路由媒体消息；每个会话独立持有 InputGate、输入队列、PageController、Room 和诊断状态。接收端不运行原网站，不导出或迁移原浏览器状态。
 
@@ -33,11 +33,11 @@ IDLE -> CAPTURING -> WAITING -> CONNECTING -> CONNECTED -> ENDED。
 
 接收端在画面点击点附近放置没有可见边框、文本和光标的原生输入接收器，以承接浏览器与操作系统 IME 的正常事件。这不是让用户另填一个框：用户只点击远端网页里的输入位置。
 
-keydown/keyup 传递页面按键与 modifiers；普通 beforeinput/input 传递最终字符；compositionupdate 通过 Input.imeSetComposition 实时更新原页面组合文本，compositionend 通过 Input.insertText 完成提交，并去重后续 input。纯文本粘贴继续直接使用 Input.insertText。PNG/JPEG/WebP 图片通过独立 clipboard DataChannel 分块发送，offscreen 解码并转换为受限的 32-bit Windows DIB，再使用当前房间 hostToken 调用本机 Rust 服务的剪贴板端点；服务端校验房间仍有已批准的当前 viewer 后才写入 Windows Clipboard，随后 PageController 通过 CDP Paste 命令把内容交给原页面。这样大图片不会阻塞 control DataChannel，也不需要扩展申请系统剪贴板读取权限。当前不会读取或恢复分享电脑原来的剪贴板内容。
+keydown/keyup 传递页面按键与 modifiers；普通 beforeinput/input 传递最终字符；compositionupdate 通过 Input.imeSetComposition 实时更新原页面组合文本，compositionend 通过 Input.insertText 完成提交，并去重后续 input。纯文本粘贴继续直接使用 Input.insertText。PNG/JPEG/WebP 图片通过独立 clipboard DataChannel 到达分享端，由 offscreen 解码并重新编码为 PNG，使用本地 ImageDocument 原生复制写入分享端剪贴板，随后 PageController 对绑定 tab 执行原生 Paste。HTML 同时使用自包含 PNG data URL，避免资源清理后富文本图片失效。server 不接收图片或写剪贴板。这样大图片不会阻塞 control DataChannel，也不需要扩展申请系统剪贴板读取权限。当前不会读取或恢复分享电脑原来的剪贴板内容。
 
 鼠标三键、拖动和滚轮携带按钮状态、修饰键与归一化坐标。仅合并连续的移动/尺寸消息，不越过点击或文字。CSS 视口查询缓存避免每个鼠标移动都等待额外 CDP 往返。窗口失焦与结束时统一释放按键，避免卡住鼠标或 Ctrl。
 
-0.3.0 的 offscreen 在同一扩展实例内串行执行完整图片事务：解码、写入本机剪贴板、指定页面完成粘贴。每次写入和粘贴前检查媒体身份、接收者代次和 InputGate，取消已结束或被替换会话的排队工作。锁不覆盖其他应用、浏览器配置或扩展实例；它们仍能覆盖 OS 剪贴板。共享账号、Cookie 和同源存储不因按 tab 分会话而隔离。
+0.4.0 的 offscreen 在同一扩展实例内串行执行完整图片事务：解码、写入本机剪贴板、指定页面完成粘贴。worker 输入队列以内部 jobId 排队，事务期间阻止同 tab 后续输入。每次写入和粘贴前检查媒体身份、接收者代次、InputGate 和主文档导航代次，取消已结束、被替换或导航后的排队工作。锁不覆盖其他应用、浏览器配置或扩展实例；它们仍能覆盖 OS 剪贴板。共享账号、Cookie 和同源存储不因按 tab 分会话而隔离。
 
 ## 导航与原生界面
 
@@ -47,7 +47,7 @@ keydown/keyup 传递页面按键与 modifiers；普通 beforeinput/input 传递�
 
 ## 兼容性与证据
 
-保留 getDisplayMedia 输入回归，同时使用真实 MV3 扩展覆盖 chrome.tabCapture -> offscreen -> WebRTC、刷新重连、同链接替换旧 viewer、横竖/DPR 切换、直接输入和结束恢复。Windows 图片剪贴板还使用一次性 headed Chrome profile 验证真实系统剪贴板与页面 paste 事件；headless Chrome 不执行这一类 OS Clipboard Paste，因此无界面回归只覆盖图片协议与 DIB 构造。自动化只修改临时副本 manifest 的测试主机授权和生成的扩展标识，生产 JavaScript 不打补丁。RoxyBrowser、两台机器网络以及 Windows 原生输入法候选窗仍需分别验收。
+保留 getDisplayMedia 输入回归，同时使用真实 MV3 扩展覆盖 chrome.tabCapture -> offscreen -> WebRTC、刷新重连、同链接替换旧 viewer、横竖/DPR 切换、直接输入和结束恢复。Windows 图片剪贴板还使用一次性 headed Chrome profile 验证真实系统剪贴板与页面 paste 事件；headless Chrome 不执行这一类 OS Clipboard Paste，因此无界面单元回归覆盖图片传输、容量限制、事务身份和取消。Linux Actions 使用 Xvfb 验证真实原生 PNG/JPEG/WebP 粘贴、像素与富文本插图。具体结果与兼容边界见 HOST_CLIPBOARD.md 和 TEST_REPORT.md。自动化只修改临时副本 manifest 的测试主机授权和生成的扩展标识，生产 JavaScript 不打补丁。RoxyBrowser、两台机器网络以及 Windows 原生输入法候选窗仍需分别验收。
 
 ## 接口依据
 

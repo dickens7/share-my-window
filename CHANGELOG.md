@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — Unreleased
+
+- Move image paste to the sharing browser: native PNG copy/Paste via the extension, independent of the signaling server OS/location. No native helper is required.
+- Add clipboardWrite permission (not clipboardRead); normalize PNG/JPEG/WebP, preserve self-contained rich-text image HTML, and clean temporary resources.
+- Remove server-side Windows DIB/OS clipboard code; the retired endpoint returns HTTP 410 with an upgrade hint. New extensions retain compatibility with 0.3.0 signaling.
+- Serialize host image transactions and per-tab input; reject stale receiver/navigation jobs and bound image transfer memory, size and time.
+- Add trusted image/pixel/rich-text regression for background A/B with foreground C and no image HTTP uploads; run Linux browser clipboard checks in Actions.
+
 
 - Add Linux x86_64 musl server-only packaging with SHA256, embedded assets, source/build identity and dependency notices.
 - Add reusable Linux static CI, Rust/Node/HTTP/WS/TLS regressions, ELF checks and an unprivileged empty-chroot smoke test; support manual builds and appending Linux assets to exact existing release tags without moving them or overwriting Windows assets.

@@ -2,14 +2,19 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 const id = 'a'.repeat(32), base = `chrome-extension://${id}/`;
-let listener, lastGate, holdText, protocol = 2;
+let listener, lastGate, holdText, holdClipboard, protocol = 2;
 const commands = [], events = [], storage = new Map(), listeners = {};
 const tab = { id: 7, title: 'Existing tab', url: 'https://site.test/existing-session' };
 const eventSource = name => ({ addListener: fn => { listeners[name] = fn; } });
 const oldFetch = globalThis.fetch;
 globalThis.chrome = {
   runtime: { id, getURL: p => base + p, getContexts: async () => [], onMessage: { addListener: fn => { listener = fn; } },
-    sendMessage: async message => { events.push(message); if (message.command === 'gate') lastGate = message.gate; return { ok: true }; } },
+    sendMessage: async message => { events.push(message); if (message.command === 'gate') lastGate = message.gate;
+      if (message.command === 'clipboard-commit') {
+        if (holdClipboard) await holdClipboard();
+        return rpc('clipboard-deliver', { jobId: message.jobId, generation: message.generation }, true);
+      }
+      return { ok: true }; } },
   storage: { session: { get: async k => ({ [k]: storage.get(k) }), set: async data => Object.entries(data).forEach(([k,v]) => storage.set(k,v)), remove: async k => storage.delete(k) } },
   action: { setBadgeText: async () => {} }, offscreen: { createDocument: async () => {}, closeDocument: async () => {} },
   tabCapture: { getMediaStreamId: async ({ targetTabId }) => { assert.equal(targetTabId, 7); return 'original-stream'; } },
@@ -45,7 +50,7 @@ test('worker automatically enables control, keeps navigation alive and restores 
   assert.ok(commands.some(([m,p]) => m === 'Emulation.setDeviceMetricsOverride' && p.width === 1440 && p.deviceScaleFactor === 1.5));
   await send({ kind: 'text', text: '直接输入' }); await delay(20);
   assert.ok(commands.some(([m,p]) => m === 'Input.insertText' && p.text === '直接输入'));
-  await engine('clipboard-paste');
+  assert.equal((await engine('clipboard-paste', { jobId: crypto.randomUUID() })).ok, true);
   assert.ok(commands.some(([m,p]) => m === 'Input.dispatchKeyEvent' && p.key === 'v' && p.modifiers === 2 && p.commands?.includes('Paste')));
   await engine('stats', { stats: { fps: 58, bitrateMbps: 7.4, rttMs: 2, qualityLimitationReason: 'cpu', codec: 'VP8' } });
   assert.equal((await rpc('status')).value.stats.fps, 58);
@@ -80,4 +85,43 @@ test('an old running server produces an actionable version message, not a dead c
   assert.equal(response.ok, false); assert.match(response.error, /服务端版本过旧/);
   assert.equal((await rpc('status')).value.active, false);
   protocol = 2;
+});
+
+test('local clipboard transactions block following input and reject navigation or stale delivery', async () => {
+  const started = await rpc('start', { server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) });
+  assert.equal(started.ok, true, started.error);
+  const engine = (command, extra = {}) => rpc(command, extra, true);
+  await engine('approved');
+  let release, entered;
+  const pause = () => { const ready = new Promise(r => { entered = r; }); holdClipboard = () => { entered(); return new Promise(r => { release = r; }); }; return ready; };
+  const pasteCount = () => commands.filter(([m,p]) => m === 'Input.dispatchKeyEvent' && p.commands?.includes('Paste')).length;
+  try {
+    assert.equal((await engine('clipboard-paste')).ok, false, 'legacy unbound intent must fail');
+    assert.equal((await engine('clipboard-deliver', { jobId: crypto.randomUUID() })).ok, false);
+    let ready = pause();
+    const image = engine('clipboard-paste', { jobId: crypto.randomUUID() }); await ready;
+    await engine('input', { raw: JSON.stringify({ v: 2, generation: lastGate.generation, seq: 1, kind: 'text', text: 'after-image' }) });
+    await delay(5);
+    assert.equal(commands.some(([m,p]) => m === 'Input.insertText' && p.text === 'after-image'), false);
+    release(); assert.equal((await image).ok, true); holdClipboard = null; await delay(10);
+    assert.equal(commands.some(([m,p]) => m === 'Input.insertText' && p.text === 'after-image'), true);
+    const before = pasteCount(); ready = pause();
+    const navigated = engine('clipboard-paste', { jobId: crypto.randomUUID() }); await ready;
+    listeners.event({ tabId: 7 }, 'Page.frameNavigated', { frame: { id: 'new-document' } });
+    release(); assert.equal((await navigated).ok, false); holdClipboard = null;
+    assert.equal(pasteCount(), before, 'navigation must cancel an old image before native paste');
+    ready = pause();
+    const replaced = engine('clipboard-paste', { jobId: crypto.randomUUID() }); await ready;
+    await engine('waiting'); await engine('approved');
+    release(); assert.equal((await replaced).ok, false); holdClipboard = null;
+    assert.equal(pasteCount(), before, 'receiver replacement invalidates the queued transaction');
+    let textReady;
+    ready = new Promise(r => { textReady = r; });
+    holdText = () => { textReady(); return new Promise(r => { release = r; }); };
+    await engine('input', { raw: JSON.stringify({ v: 2, generation: lastGate.generation, seq: 1, kind: 'text', text: 'before-stop' }) }); await ready;
+    const canceled = engine('clipboard-paste', { jobId: crypto.randomUUID() });
+    const stopped = rpc('stop'); release();
+    assert.equal((await canceled).ok, false); await stopped; holdText = null;
+    assert.equal(pasteCount(), before);
+  } finally { release?.(); holdClipboard = null; holdText = null; await rpc('stop'); }
 });

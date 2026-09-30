@@ -20,7 +20,7 @@ function documentOperation(operation) {
 function ensureDocument() {
   return documentOperation(async () => {
     if (documentOpen) return;
-    await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['USER_MEDIA', 'WEB_RTC', 'BLOBS'],
+    await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['USER_MEDIA', 'WEB_RTC', 'BLOBS', 'CLIPBOARD', 'IFRAME_SCRIPTING'],
       justification: 'Maintain independent shared tabs and decode explicitly pasted clipboard images.' });
     documentOpen = true;
   });
@@ -118,7 +118,9 @@ function pump(s) {
 }
 async function drain(s) {
   while (live(s) && s.queue.length) {
-    const input = s.queue.shift(); if (!s.gate.current(input)) continue;
+    const input = s.queue.shift();
+    if (input.kind === 'clipboard') { await performPaste(s, input); continue; }
+    if (!s.gate.current(input)) continue;
     try { await s.page.dispatch(input); }
     catch (error) {
       if (live(s)) await engine(s, 'feedback', { payload: { type: 'notice', text: `页面暂时无法执行该操作：${error.message}` } }).catch(() => {});
@@ -129,7 +131,7 @@ function stop(s, reason = '共享已结束。') {
   if (!s) return Promise.resolve();
   if (s.stopTask) return s.stopTask;
   s.ended = true; reasons.set(s.tabId, reason);
-  s.gate.setEnabled(false); s.queue.length = 0; clearTimeout(s.expiry);
+  s.gate.setEnabled(false); cancelQueue(s); clearTimeout(s.expiry);
   s.stopTask = (async () => {
     // Cancel the engine promptly, then wait for late startup resources to settle.
     await engine(s, 'stop', { reason }).catch(() => {});
@@ -141,7 +143,6 @@ function stop(s, reason = '共享已结束。') {
 async function cleanup(s, reason) {
   await engine(s, 'stop', { reason }).catch(() => {});
   if (s.drain) await s.drain;
-  if (s.pasteTask) await s.pasteTask.catch(() => {});
   await s.page?.close().catch(() => {});
   if (s.attached) await chrome.debugger.detach({ tabId: s.tabId }).catch(() => {});
   if (s.room) await fetch(s.server + '/api/rooms/' + s.room.room, { method: 'DELETE', credentials: 'omit',
@@ -155,14 +156,50 @@ async function cleanup(s, reason) {
     await chrome.offscreen.closeDocument(); documentOpen = false;
   }).catch(() => {});
 }
-async function paste(s, generation) {
-  const valid = () => live(s) && s.gate.enabled && s.gate.generation === generation;
-  if (!valid()) throw new Error('图片粘贴的接收会话已失效。');
-  if (s.drain) await s.drain;
-  if (!valid()) throw new Error('图片粘贴的接收会话已失效。');
-  const task = s.page.paste(); s.pasteTask = task;
-  try { await task; } finally { if (s.pasteTask === task) s.pasteTask = null; }
+function assertPaste(s, job) {
+  if (!live(s) || !s.gate.enabled || s.gate.generation !== job.generation
+    || s.clipboardQueued !== job || (s.navigation || 0) !== job.navigation) throw new Error('图片粘贴会话或页面已变化。');
 }
+function queuePaste(s, message) {
+  if (typeof message.jobId !== 'string' || !/^[a-f0-9-]{36}$/.test(message.jobId)
+    || !s.gate.enabled || s.gate.generation !== message.generation || s.clipboardQueued
+    || s.queue.length >= 1024) throw new Error('图片粘贴事务无效或正在处理中。');
+  return new Promise((resolve, reject) => {
+    const job = { kind: 'clipboard', jobId: message.jobId, generation: message.generation,
+      navigation: s.navigation || 0, resolve, reject, delivered: false };
+    s.clipboardQueued = job; s.queue.push(job); pump(s);
+  });
+}
+async function performPaste(s, job) {
+  try {
+    assertPaste(s, job); s.clipboardActive = job;
+    await engine(s, 'clipboard-commit', { jobId: job.jobId, generation: job.generation });
+    if (!job.delivered) throw new Error('浏览器未执行图片粘贴。');
+    job.resolve();
+  } catch (error) { job.reject(error); }
+  finally {
+    if (s.clipboardActive === job) s.clipboardActive = null;
+    if (s.clipboardQueued === job) s.clipboardQueued = null;
+  }
+}
+function activePaste(s, message) {
+  const job = s.clipboardActive;
+  if (!job || job.jobId !== message.jobId || job.generation !== message.generation || job.delivered) throw new Error('图片粘贴事务已失效。');
+  assertPaste(s, job); return job;
+}
+async function deliverPaste(s, message) {
+  const job = activePaste(s, message);
+  job.delivered = true;
+  await s.page.paste(() => { assertPaste(s, job); });
+}
+function cancelQueue(s) {
+  for (const job of s.queue) if (job.kind === 'clipboard') {
+    job.reject(new Error('图片粘贴已取消。'));
+    if (s.clipboardQueued === job) s.clipboardQueued = null;
+  }
+  s.queue.length = 0;
+}
+
 async function handle(message, sender) {
   await ready;
   if (sender.id !== chrome.runtime.id) throw new Error('无效的扩展消息。');
@@ -183,7 +220,9 @@ async function handle(message, sender) {
         s.status = 'waiting'; s.stats = null;
         await engine(s, 'gate', { gate: s.gate.setEnabled(false) }); await badge(s.tabId, 'ON'); break;
       case 'stats': s.stats = message.stats || null; break;
-      case 'clipboard-paste': await paste(s, message.generation); break;
+      case 'clipboard-paste': return queuePaste(s, message);
+      case 'clipboard-ready': activePaste(s, message); break;
+      case 'clipboard-deliver': await deliverPaste(s, message); break;
       case 'ended': void stop(s, message.reason || '连接已结束。'); break;
       default: throw new Error('未知媒体消息。');
     }
@@ -221,6 +260,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 });
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const s = tabs.get(source.tabId); if (!live(s) || !s.page || source.sessionId) return;
+  if (method === 'Page.frameNavigated' && !params.frame.parentId) s.navigation = (s.navigation || 0) + 1;
   void (async () => {
     if (method === 'Page.frameNavigated' && !params.frame.parentId) await s.page.navigated();
     else if (method === 'Page.javascriptDialogOpening') await engine(s, 'feedback', { payload: {

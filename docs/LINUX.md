@@ -23,7 +23,7 @@ export SWM_PUBLIC_ORIGIN=http://192.168.1.20:18787 # 替换为双方可访问的
 
 Linux 服务器可以与分享电脑分开部署，但它只提供网页和信令，不转发视频，也不提供 TURN。跨 NAT/隔离网络中，仅能访问服务器不代表浏览器之间的 WebRTC 一定可达。按部署范围放行服务器 TCP 18787；媒体仍使用分享浏览器的 UDP。不要运行 Windows 防火墙脚本，也不要为排障关闭整个防火墙。
 
-**功能边界：Linux 服务不支持当前 Windows 图片剪贴板桥接。** 已授权图片粘贴请求返回 HTTP 501；文字输入、文本粘贴、网页操作和信令仍可使用。这也适用于“Windows 分享电脑连接 Linux 服务”的部署。图片桥接需要运行在分享电脑上的 Windows 服务，不能通过单独安装 Linux 桌面环境解决。
+**0.4.0 起图片粘贴在分享端扩展内完成，与 server 的操作系统无关。** 新扩展通过 DataChannel 收到图片后，在分享电脑本地写入并向指定 tab 执行原生粘贴；不向 server 上传图片，也不需要 server 安装桌面环境或本地助手。0.3.0 旧扩展仍依赖 Windows 服务剪贴板，必须更新分享端扩展而不只是更换 Linux server。新扩展兼容 0.3.0 服务协议；0.4.0 server 的旧图片端点仅返回 HTTP 410 升级提示。详见 [分享端图片粘贴](HOST_CLIPBOARD.md)。
 
 HTTP 不加密网页和信令，只用于可信网络。需要 TLS 时设置 `SWM_TLS_CERT`、`SWM_TLS_KEY` 和匹配的 HTTPS `SWM_PUBLIC_ORIGIN`；PEM 文件由部署者提供。TLS 使用已编入程序的 rustls/ring，不需要系统 OpenSSL 动态库。连接令牌至少 32 个 ASCII 非空白字符，可用 `SWM_ADMIN_TOKEN` 显式设置；不要写进仓库或公开日志。
 
@@ -44,7 +44,7 @@ node scripts/test-linux-package.mjs dist/share-my-window-0.3.0-linux-x86_64-musl
 
 ## GitHub Actions
 
-`CI`：每次 main 推送、Pull Request 或手动运行，保留 Windows 检查，并运行 Linux musl 编译、Rust/Node/HTTP/WS/TLS 回归、静态 ELF 检查及空 chroot 启动验收。通过后上传 `linux-x86_64-musl` artifact（tar.gz + sha256，保留 30 天）。普通 CI 不写入 Release。
+`CI`：每次 main 推送、Pull Request 或手动运行，保留 Windows 检查，并运行 Linux musl 编译、Rust/Node/HTTP/WS/TLS 回归、静态 ELF 检查及空 chroot 启动验收。包含新图片模块的源码另在 Linux Xvfb 中执行分享端浏览器的真实图片粘贴回归（不影响无桌面 server 的运行要求）。通过后上传 `linux-x86_64-musl` artifact（tar.gz + sha256，保留 30 天）。普通 CI 不写入 Release。
 
 `Linux static server`：可单独手动构建。`source-ref` 留空构建当前 workflow 提交，也可填写 `refs/tags/v0.3.0`；只上传 Actions artifact，不发布。
 
@@ -54,4 +54,4 @@ node scripts/test-linux-package.mjs dist/share-my-window-0.3.0-linux-x86_64-musl
 
 ## English summary
 
-A server-only, statically linked **Linux x86_64 / amd64 musl** build, with embedded receiver assets. Extract the tar.gz, verify its SHA256 and run `./share-my-window`; configure `SWM_PUBLIC_ORIGIN` to the address reachable by both browsers. No browser, Rust/Node runtime, glibc or OpenSSL shared library is needed on the server. Chromium sharing still happens on the host computer. Linux does **not** implement the Windows image clipboard bridge (HTTP 501); text control and signaling remain supported. A remote Linux signaling server is not a TURN/media relay. Use a trusted LAN or configure TLS. ARM64 and universal kernel/distribution compatibility are not claimed by this build.
+A server-only, statically linked **Linux x86_64 / amd64 musl** build, with embedded receiver assets. Extract the tar.gz, verify its SHA256 and run `./share-my-window`; configure `SWM_PUBLIC_ORIGIN` to the address reachable by both browsers. No browser, Rust/Node runtime, glibc or OpenSSL shared library is needed on the server. Chromium sharing still happens on the host computer. From extension 0.4.0, image paste runs locally in the sharing browser via the DataChannel, with no image HTTP upload and no server desktop dependency. The old 0.3.0 extension must be updated; server 0.4.0 returns HTTP 410 on the retired clipboard endpoint. A remote Linux signaling server is not a TURN/media relay. Use a trusted LAN or configure TLS. ARM64 and universal kernel/distribution compatibility are not claimed by this build.

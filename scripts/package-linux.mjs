@@ -37,6 +37,7 @@ mkdirSync(output, { recursive: true });
 cpSync(binary, join(output, 'share-my-window')); chmodSync(join(output, 'share-my-window'), 0o755);
 cpSync('LICENSE', join(output, 'LICENSE'));
 cpSync(join(toolingRoot, 'docs/LINUX.md'), join(output, 'README.md'));
+cpSync(join(toolingRoot, 'docs/HOST_CLIPBOARD.md'), join(output, 'HOST_CLIPBOARD.md'));
 cpSync(join(toolingRoot, 'docs/licenses/musl-COPYRIGHT.txt'), join(output, 'MUSL-COPYRIGHT.txt'));
 const count = writeThirdPartyNotices(join(output, 'THIRD_PARTY_NOTICES.md'), target);
 const build = { version, commit, dirty, target, ...linkage,
