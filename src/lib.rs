@@ -1,6 +1,5 @@
 use axum::{
     Json, Router,
-    body::Bytes,
     extract::{
         DefaultBodyLimit, Path, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
@@ -23,7 +22,6 @@ use tokio::sync::{Mutex, Semaphore, mpsc};
 
 const MAX_ROOMS: usize = 32;
 const MAX_MESSAGE: usize = 65_536;
-const MAX_CLIPBOARD_DIB: usize = 64 * 1024 * 1024 + 40;
 
 pub fn random_token() -> String {
     let mut bytes = [0u8; 32];
@@ -210,9 +208,12 @@ pub fn app(state: AppState) -> Router {
         )
         .route(
             "/api/rooms/{id}/clipboard",
-            post(write_clipboard)
-                .options(|| async { StatusCode::NO_CONTENT })
-                .layer(DefaultBodyLimit::max(MAX_CLIPBOARD_DIB)),
+            // Compatibility tombstone only: a signaling server must never write
+            // any desktop clipboard, even when running on the sharing computer.
+            post(|| async {
+                (StatusCode::GONE, Json(json!({"error":"clipboard-moved-to-host",
+                    "message":"Reload the 0.4.0+ sharing extension. Image paste runs in the host browser, not on this server."})))
+            }).options(|| async { StatusCode::NO_CONTENT }),
         )
         .route(
             "/direct-input.js",
@@ -380,153 +381,6 @@ async fn delete_room(
     }
     state.close_room(&id, "owner-ended").await;
     StatusCode::NO_CONTENT
-}
-
-async fn write_clipboard(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> StatusCode {
-    if headers
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        != Some("application/x-windows-dib")
-    {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE;
-    }
-    let allowed = state.rooms.lock().await.get(&id).is_some_and(|room| {
-        room.approved
-            && room.host.is_some()
-            && room.viewer.is_some()
-            && matches_secret(bearer(&headers), &room.host_token)
-    });
-    if !allowed {
-        return StatusCode::UNAUTHORIZED;
-    }
-    #[cfg(windows)]
-    {
-        let data = body.to_vec();
-        return match tokio::task::spawn_blocking(move || native_clipboard::write_dib(&data)).await {
-            Ok(Ok(())) => StatusCode::NO_CONTENT,
-            Ok(Err(_)) => StatusCode::UNPROCESSABLE_ENTITY,
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = body;
-        StatusCode::NOT_IMPLEMENTED
-    }
-}
-
-#[cfg(windows)]
-mod native_clipboard {
-    use std::{ffi::c_void, ptr, thread, time::Duration};
-
-    const CF_DIB: u32 = 8;
-    const GMEM_MOVEABLE: u32 = 0x0002;
-    const MAX_PIXELS: usize = 16 * 1024 * 1024;
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn OpenClipboard(hwnd: *mut c_void) -> i32;
-        fn CloseClipboard() -> i32;
-        fn EmptyClipboard() -> i32;
-        fn SetClipboardData(format: u32, memory: *mut c_void) -> *mut c_void;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
-        fn GlobalLock(memory: *mut c_void) -> *mut c_void;
-        fn GlobalUnlock(memory: *mut c_void) -> i32;
-        fn GlobalFree(memory: *mut c_void) -> *mut c_void;
-    }
-
-    fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
-        Some(u16::from_le_bytes(
-            data.get(offset..offset + 2)?.try_into().ok()?,
-        ))
-    }
-    fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
-        Some(u32::from_le_bytes(
-            data.get(offset..offset + 4)?.try_into().ok()?,
-        ))
-    }
-    fn i32_at(data: &[u8], offset: usize) -> Option<i32> {
-        Some(i32::from_le_bytes(
-            data.get(offset..offset + 4)?.try_into().ok()?,
-        ))
-    }
-    fn validate(data: &[u8]) -> Result<(), &'static str> {
-        if data.len() < 40 || u32_at(data, 0) != Some(40) {
-            return Err("invalid DIB header");
-        }
-        let width = i32_at(data, 4).ok_or("missing width")?;
-        let height = i32_at(data, 8).ok_or("missing height")?;
-        if width <= 0
-            || height <= 0
-            || u16_at(data, 12) != Some(1)
-            || u16_at(data, 14) != Some(32)
-            || u32_at(data, 16) != Some(0)
-        {
-            return Err("unsupported DIB layout");
-        }
-        let pixels = usize::try_from(width)
-            .ok()
-            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
-            .filter(|count| *count <= MAX_PIXELS)
-            .ok_or("DIB too large")?;
-        let image_bytes = pixels.checked_mul(4).ok_or("DIB too large")?;
-        if data.len() != 40 + image_bytes || u32_at(data, 20) != Some(image_bytes as u32) {
-            return Err("invalid DIB length");
-        }
-        Ok(())
-    }
-
-    pub fn write_dib(data: &[u8]) -> Result<(), &'static str> {
-        validate(data)?;
-        let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, data.len()) };
-        if memory.is_null() {
-            return Err("GlobalAlloc failed");
-        }
-        let target = unsafe { GlobalLock(memory) };
-        if target.is_null() {
-            unsafe { GlobalFree(memory) };
-            return Err("GlobalLock failed");
-        }
-        unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr(), target.cast::<u8>(), data.len());
-            GlobalUnlock(memory);
-        }
-
-        let mut opened = false;
-        for _ in 0..20 {
-            if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
-                opened = true;
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        if !opened {
-            unsafe { GlobalFree(memory) };
-            return Err("OpenClipboard failed");
-        }
-        if unsafe { EmptyClipboard() } == 0 {
-            unsafe {
-                CloseClipboard();
-                GlobalFree(memory);
-            }
-            return Err("EmptyClipboard failed");
-        }
-        let accepted = unsafe { SetClipboardData(CF_DIB, memory) };
-        unsafe { CloseClipboard() };
-        if accepted.is_null() {
-            unsafe { GlobalFree(memory) };
-            return Err("SetClipboardData failed");
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
