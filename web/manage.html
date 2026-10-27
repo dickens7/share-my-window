@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>浏览器分配 · Share My Window</title>
+  <link rel="stylesheet" href="/manage.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="/"><img class="brand-mark" src="/icon.svg" alt=""><span><strong>Share My Window</strong><small>浏览器分配</small></span></a>
+      <div class="top-actions"><span id="who" class="identity"></span><button id="logout" class="button quiet" hidden>退出</button></div>
+    </header>
+    <section id="login-view" class="login card">
+      <div class="overline">BROWSER ACCESS</div><h1>选好浏览器，<br>把网址交给用户。</h1>
+      <p id="secure-help" class="muted">注册浏览器，设置网址，再分配给用户。用户只需一个访问链接。</p>
+      <p id="debug-help" class="muted" hidden>当前为本机调试模式，无需输入管理员令牌。</p>
+      <div class="mode-tabs"><button data-mode="admin" class="selected">管理员</button><button data-mode="user">用户</button></div>
+      <form id="login-form"><label>访问令牌<input id="token" type="password" autocomplete="off" required></label><button class="button primary wide">进入管理台 →</button></form>
+      <p id="login-error" class="error" role="alert" hidden></p>
+    </section>
+    <section id="app-view" hidden>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="debug-toolbar" class="debug-toolbar" hidden><label>调试用户<select id="debug-user"></select></label></div>
+      <section id="admin-panel" hidden>
+        <div class="page-heading">
+          <div><div class="overline">ACCESS WORKSPACE</div><h1>浏览器分配</h1><p class="muted">注册一个浏览器，配置它可打开的网址，分配给对应用户。</p></div>
+          <button id="refresh" class="button quiet">刷新状态</button>
+        </div>
+        <div class="metrics">
+          <div><strong id="metric-browsers">0</strong><span>已注册浏览器</span></div>
+          <div><strong id="metric-sites">0</strong><span>已配置网址</span></div>
+          <div><strong id="metric-grants">0</strong><span>用户访问链接</span></div>
+          <div><strong id="metric-active">0</strong><span>运行中会话</span></div>
+        </div>
+        <nav class="workspace-tabs" aria-label="管理页面">
+          <button data-tab="browsers" class="selected" aria-current="page"><span>01</span> 浏览器与网址</button>
+          <button data-tab="grants"><span>02</span> 分配与链接</button>
+          <button data-tab="users"><span>03</span> 用户</button>
+        </nav>
+        <section id="tab-browsers" class="tab-panel">
+          <section class="discovery card">
+            <div class="section-heading"><div><h2>AntBrowser 环境</h2><p class="muted">接入 Ant 中已有的环境，沿用它的登录状态、代理和指纹。分配同一环境的用户共享网站账号。</p></div><button id="scan-ant" class="button quiet">读取环境</button></div>
+            <p id="ant-status" class="muted" role="status">正在检测 AntBrowser…</p>
+            <div id="ant-list" class="detected-list"></div>
+            <details id="ant-settings" class="settings"><summary>AntBrowser 连接设置</summary>
+              <form id="ant-settings-form" class="settings-form">
+                <label>本机 API 端口<input name="port" type="number" min="1" max="65535" value="19876" required></label>
+                <label>AntBrowser 程序路径<input name="executablePath" placeholder="自动检测安装位置；用于退出后自动启动"></label>
+                <label>API 密钥<input name="apiKey" type="password" autocomplete="off" placeholder="未启用认证可留空；留空保留已存密钥"></label>
+                <label class="toggle"><input name="clearApiKey" type="checkbox">清除已保存的 API 密钥</label>
+                <button class="button small">保存并读取环境</button>
+              </form>
+            </details>
+          </section>
+          <section class="discovery card">
+            <div class="section-heading"><div><h2>检测到的浏览器</h2><p class="muted">选择要使用的程序并注册。每次注册都会建立独立的登录配置。</p></div><button id="scan-browsers" class="button quiet">重新检测</button></div>
+            <p id="discovery-status" class="muted" role="status">正在读取浏览器安装信息…</p>
+            <div id="detected-list" class="detected-list"></div>
+          </section>
+          <div class="browser-layout">
+            <aside class="browser-sidebar card"><div class="section-heading"><h2>已注册</h2><span id="browser-count" class="muted"></span></div><div id="browser-list" class="browser-list"></div></aside>
+            <section class="browser-detail card">
+              <div id="browser-empty" class="empty-state"><span class="empty-mark">↗</span><h2>先注册一个浏览器</h2><p>从上方检测结果中选择，随后为它添加网址。</p></div>
+              <div id="browser-workspace" hidden>
+                <div class="section-heading"><div><div class="overline">SELECTED BROWSER</div><h2 id="browser-name"></h2><p id="browser-description" class="muted"></p></div><span id="browser-status" class="status"></span></div>
+                <details id="browser-settings" class="settings"><summary>浏览器设置与密钥</summary><div id="browser-settings-content"></div></details>
+                <section class="current-windows">
+                  <div class="section-heading"><div><h2>当前浏览器窗口</h2><p class="muted">托管窗口会显示对应用户和网址；普通窗口只作为现场状态参考。</p></div><span id="window-count" class="muted"></span></div>
+                  <div id="current-windows" class="window-list"></div>
+                </section>
+                <div class="section-heading site-heading"><div><h2>可分配的网址</h2><p class="muted">用户只能获分配此清单中的网址。</p></div><span id="site-count" class="muted"></span></div>
+                <form id="site-form" class="site-form">
+                  <label>网站名称<input name="name" placeholder="例如：Google" maxlength="80" required></label>
+                  <label>网址<input name="url" type="url" placeholder="https://www.google.com" required></label>
+                  <button class="button primary">添加网址</button>
+                </form>
+                <div id="site-list" class="site-list"></div>
+              </div>
+            </section>
+          </div>
+        </section>
+        <section id="tab-grants" class="tab-panel" hidden>
+          <section class="card section-card">
+            <div class="section-heading"><div><h2>分配给用户</h2><p class="muted">选择谁来用、用哪个浏览器、打开哪个网址。生成的访问链接可反复使用。</p></div></div>
+            <form id="assign-form" class="assign-form">
+              <label><span class="field-step">1 · 用户</span><select name="userId" required></select></label>
+              <label><span class="field-step">2 · 浏览器</span><select name="browserId" required></select></label>
+              <label><span class="field-step">3 · 网址</span><select name="siteId" required></select></label>
+              <button class="button primary">分配并生成链接</button>
+            </form>
+            <div id="created-link" class="created-link" hidden><strong>分配完成，把这个链接发给用户</strong><div class="access-link"><input id="created-url" readonly aria-label="新生成的访问链接"><button type="button" class="button primary" data-copy-value="">复制链接</button></div></div>
+          </section>
+          <section class="card section-card">
+            <div class="section-heading"><h2>已分配的访问链接</h2><label class="search-label"><input id="grant-filter" type="search" placeholder="搜索用户、浏览器或网址" aria-label="搜索访问链接"></label></div>
+            <div id="grants-list" class="grants-list"></div>
+          </section>
+        </section>
+        <section id="tab-users" class="tab-panel" hidden>
+          <section class="card section-card">
+            <div class="section-heading"><div><h2>用户</h2><p class="muted">创建一个用户名称即可开始分配。使用者无需输入密钥。</p></div><span id="user-count" class="muted"></span></div>
+            <form id="user-form" class="inline-form"><input name="name" placeholder="用户名称" maxlength="80" required aria-label="用户名称"><button class="button primary">创建用户</button></form>
+            <div id="users-list" class="users-list"></div>
+          </section>
+        </section>
+        <details class="card session-history"><summary><strong>运行状态与历史会话</strong><span id="assignment-count" class="muted"></span></summary><div id="assignments-list" class="assignment-list"></div></details>
+      </section>
+      <section id="user-panel" hidden>
+        <div class="page-heading"><div><div class="overline">MY ACCESS</div><h1 id="user-title">我的访问链接</h1><p class="muted">打开已分配的网址即可使用。</p></div><button id="user-refresh" class="button quiet">刷新</button></div>
+        <div id="available-list" class="grants-list"></div>
+        <details class="card section-card"><summary>我的用户密钥</summary><div class="key-line"><code id="user-token-value"></code><button class="button small" id="user-key-copy" data-copy-value="">复制</button></div></details>
+        <div id="my-assignments" class="assignment-list"></div>
+      </section>
+    </section>
+  </main>
+  <dialog id="register-dialog">
+    <form id="register-form">
+      <div class="overline">REGISTER BROWSER</div><h2 id="register-title">注册浏览器</h2><p id="register-program" class="muted"></p>
+      <input name="candidateId" type="hidden"><input name="profileId" type="hidden"><label>注册名称<input name="name" maxlength="80" required placeholder="例如：客服 Chrome"></label>
+      <p id="register-help" class="muted">会自动配置扩展并保存独立的登录目录。目标网站需要在此配置中首次登录。</p>
+      <p id="register-error" class="error" role="alert" hidden></p>
+      <div class="form-actions"><button type="button" class="button quiet" id="cancel-register">取消</button><button class="button primary">注册并配置网址</button></div>
+    </form>
+  </dialog>
+  <script src="/manage.js"></script>
+</body>
+</html>
