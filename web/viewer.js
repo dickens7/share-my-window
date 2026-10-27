@@ -1,12 +1,28 @@
 import { parseInvite, randomTransferId, videoPoint, validGate } from './viewer-core.js';
 import { PROTOCOL_VERSION } from './protocol.js';
 import { DirectInput } from './direct-input.js';
+import { resolveAccess } from './access.js';
 const $ = id => document.getElementById(id);
 const video = $('video'), stage = $('stage'), toolbar = $('toolbar');
 let context = null, invitation = null, hideTimer, noticeTimer, resizeTimer;
 const INVITE_SESSION_KEY = 'share-my-window-invite';
 const inviteHref = invite => `${location.origin}/#room=${invite.room}&token=${invite.token}`;
 const sameInvite = (a, b) => Boolean(a && b && a.room === b.room && a.token === b.token);
+const accessToken = /^\/access\/([a-f0-9]{64})\/?$/.exec(location.pathname)?.[1];
+let accessController = null;
+async function openManagedResource() {
+  accessController?.abort();
+  const controller = new AbortController();
+  accessController = controller;
+  $('join-form').hidden = true;
+  status('正在准备托管资源…');
+  try {
+    const url = await resolveAccess(accessToken, status, controller.signal);
+    if (!controller.signal.aborted) activateInvite(parseInvite(url, location.origin));
+  } catch (error) {
+    if (!controller.signal.aborted) { status(error.message); $('join-form').hidden = false; }
+  }
+}
 function notice(text) {
   clearTimeout(noticeTimer); $('notice').textContent = text; $('notice').hidden = !text;
   if (text) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6500);
@@ -191,13 +207,14 @@ function activateInvite(invite) {
   }
   connect(invite);
 }
-$('leave').onclick = () => { sessionStorage.removeItem(INVITE_SESSION_KEY); finish(context, '已断开连接。'); };
+$('leave').onclick = () => { accessController?.abort(); sessionStorage.removeItem(INVITE_SESSION_KEY); finish(context, '已断开连接。'); };
 $('fullscreen').onclick = () => {
   const promise = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
   promise.catch(() => notice('可使用浏览器 F11 全屏。'));
 };
 $('join-form').onsubmit = e => {
   e.preventDefault();
+  if (accessToken) { void openManagedResource(); return; }
   try { activateInvite(parseInvite($('invite').value.trim(), location.origin)); }
   catch (error) { status(error.message); }
 };
@@ -205,7 +222,7 @@ $('page-dialog').addEventListener('close', () => { if (ready()) { sendInput({ ki
 video.addEventListener('loadeddata', () => { $('placeholder').hidden = true; showToolbar(); updateDimensions(); });
 video.addEventListener('resize', updateDimensions);
 video.addEventListener('click', () => { if (video.paused) void video.play().catch(() => {}); });
-window.addEventListener('pagehide', () => finish(context, '接收页面已关闭。'));
+window.addEventListener('pagehide', () => { accessController?.abort(); finish(context, '接收页面已关闭。'); });
 window.addEventListener('hashchange', () => {
   if (!location.hash) return;
   try { activateInvite(parseInvite(location.href, location.origin)); }
@@ -216,13 +233,19 @@ toolbar.addEventListener('pointerleave', showToolbar);
 new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 180); }).observe(stage);
 window.visualViewport?.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => sendSize(), 180); });
 try {
-  if (location.hash) invitation = parseInvite(location.href, location.origin);
+  if (accessToken) {
+    $('invite').required = false;
+    $('invite').hidden = true;
+    document.querySelector('label[for="invite"]').hidden = true;
+    $('join-form').querySelector('button').textContent = '重新打开资源';
+  } else if (location.hash) invitation = parseInvite(location.href, location.origin);
   else {
     const saved = sessionStorage.getItem(INVITE_SESSION_KEY);
     if (saved) invitation = parseInvite(saved, location.origin);
   }
 } catch (error) { sessionStorage.removeItem(INVITE_SESSION_KEY); status(error.message); }
-if (invitation) activateInvite(invitation);
+if (accessToken) void openManagedResource();
+else if (invitation) activateInvite(invitation);
 else {
   history.replaceState(null, '', location.pathname);
   status('打开分享者发来的链接，即可使用共享页面。'); $('join-form').hidden = false;

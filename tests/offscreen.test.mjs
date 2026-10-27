@@ -4,9 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 test('real offscreen code renews tab capture with exact geometry without reconnecting WebRTC', async () => {
   const saved = Object.getOwnPropertyDescriptor(globalThis,'navigator');
   const globals = {chrome:globalThis.chrome,WebSocket:globalThis.WebSocket,RTCPeerConnection:globalThis.RTCPeerConnection,
-    document:globalThis.document,createImageBitmap:globalThis.createImageBitmap,fetch:globalThis.fetch};
-  let listener,socket,encoding,ids=0,replacements=0,connections=0;
-  const notifications=[],messages=[],sent=[],opened=[],tracks=[],channels=[],clipboardPosts=[];
+    document:globalThis.document,createImageBitmap:globalThis.createImageBitmap,fetch:globalThis.fetch,
+    MediaStreamTrackGenerator:globalThis.MediaStreamTrackGenerator,MediaStream:globalThis.MediaStream,VideoFrame:globalThis.VideoFrame};
+  let listener,socket,encoding,ids=0,replacements=0,connections=0,requestedFrames=0;
+  const notifications=[],messages=[],sent=[],opened=[],tracks=[],channels=[],clipboardPosts=[],canvases=[];
   const id='a'.repeat(32);
   const rpc=(command,extra={})=>new Promise(resolve=>listener({target:'offscreen',sessionId:'session',command,...extra},{id,url:`chrome-extension://${id}/worker.js`},resolve));
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:{
@@ -17,9 +18,19 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     }},
   }});
   globalThis.createImageBitmap=async()=>({width:1,height:1,close(){}});
-  globalThis.document={createElement:tag=>tag==='canvas'?{
-    width:0,height:0,getContext:()=>({drawImage(){},getImageData:()=>({data:new Uint8ClampedArray([255,0,0,255])})})
-  }:{}};
+  globalThis.document={createElement:tag=>tag==='canvas'?(() => {
+    const canvas = {
+      width:0,height:0,
+      getContext:()=>({drawImage(){},getImageData:()=>({data:new Uint8ClampedArray([255,0,0,255])})}),
+      captureStream:rate=> {
+        assert.equal(rate,0);
+        const track={readyState:'live',contentHint:'',onended:null,requestFrame(){requestedFrames++;},stop(){this.readyState='ended';}};
+        tracks.push(track);
+        return {getTracks:()=>[track],getVideoTracks:()=>[track]};
+      },
+    };
+    canvases.push(canvas); return canvas;
+  })():{}};
   globalThis.fetch=async(url,options)=>{clipboardPosts.push({url,options});return {ok:true,status:204};};
   globalThis.chrome={runtime:{id,getURL:p=>`chrome-extension://${id}/${p}`,onMessage:{addListener:f=>{listener=f;}},sendMessage:async m=>{
     notifications.push(m);
@@ -78,6 +89,47 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     socket.onmessage({data:JSON.stringify({type:'approved'})});await delay(5);
     assert.equal(connections,2,'rejoining viewer creates a fresh peer without ending the share session');
     await rpc('stop');assert.ok(tracks.every(t=>t.readyState==='ended'));
+    assert.equal((await rpc('capture',{source:'debugger',width:640,height:480,degradationPreference:'balanced'})).ok,true);
+    assert.equal(canvases.at(-1).width,640);
+    assert.equal((await rpc('frame',{data:'aGVsbG8='})).ok,true);
+    assert.equal(requestedFrames,1);
+    assert.equal(canvases.at(-1).width,1);
+    assert.equal(canvases.at(-1).height,1);
+    assert.ok(notifications.some(m=>m.command==='capture-size'&&m.width===1&&m.height===1));
+    await rpc('stop');
+    let written=0,closed=0,aborted=0;
+    globalThis.MediaStreamTrackGenerator=class {
+      constructor() {
+        this.readyState='live';
+        this.writable={getWriter:()=>({
+          write:async frame=>{assert.ok(frame.timestamp>=0);written++;},
+          abort:async()=>{aborted++;},
+        })};
+        tracks.push(this);
+      }
+      stop(){this.readyState='ended';}
+    };
+    globalThis.MediaStream=class {
+      constructor(tracks){this.tracks=tracks;}
+      getTracks(){return this.tracks;}
+      getVideoTracks(){return this.tracks;}
+    };
+    globalThis.VideoFrame=class {
+      constructor(bitmap,{timestamp}){this.timestamp=timestamp;assert.equal(bitmap.width,1);}
+      close(){closed++;}
+    };
+    assert.equal((await rpc('capture',{source:'debugger',width:640,height:480,degradationPreference:'balanced'})).ok,true);
+    await rpc('frame',{data:'aGVsbG8='});
+    await rpc('frame',{data:'aGVsbG8='});
+    assert.equal(written,2,'generated video publishes each frame without a canvas paint');
+    assert.equal(closed,2,'video frames release their native storage');
+    assert.equal((await rpc('replace-capture',{source:'debugger',width:800,height:600,degradationPreference:'balanced',captureMode:'canvas'})).ok,true);
+    assert.equal(canvases.at(-1).width,800);
+    assert.equal(canvases.at(-1).height,600);
+    await rpc('frame',{data:'aGVsbG8='});
+    assert.equal(requestedFrames,2,'replacing a detached managed capture keeps the media session alive');
+    await rpc('stop');
+    assert.equal(aborted,1,'stopping unblocks pending frame writes');
   } finally {
     await rpc('stop'); if(saved)Object.defineProperty(globalThis,'navigator',saved);else delete globalThis.navigator;
     Object.assign(globalThis,globals);

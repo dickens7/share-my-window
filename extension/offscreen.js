@@ -38,11 +38,56 @@ function end(s, reason, report = true) {
   s.ended = true;
   if (active.get(s.id) === s) active.delete(s.id);
   closePeer(s); stopCapture(s.media);
+  if (s.frameWriter) void s.frameWriter.abort().catch(() => {});
   clearInterval(s.ping); clearInterval(s.watchdog); clearTimeout(s.expiry);
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
   s.ws?.close();
   if (report) void notify(s, 'ended', { reason }).catch(() => {});
 }
+async function createMedia(message, s) {
+  const width = Math.max(16, Math.min(8192, Math.round(message.width || 1280)));
+  const height = Math.max(16, Math.min(8192, Math.round(message.height || 720)));
+  let media;
+  if (message.source === 'debugger') {
+    if (message.captureMode !== 'canvas'
+      && typeof MediaStreamTrackGenerator === 'function'
+      && typeof VideoFrame === 'function') {
+      const track = new MediaStreamTrackGenerator({ kind: 'video' });
+      s.frameWriter = track.writable.getWriter();
+      media = new MediaStream([track]);
+    } else {
+      // Ant Chromium can crash when a generated VideoFrame track is attached
+      // to WebRTC. Canvas capture keeps the same frame-by-frame behavior with
+      // a simpler media path.
+      const canvas = document.createElement('canvas');
+      if (typeof canvas.captureStream !== 'function') throw new Error('当前浏览器不支持托管页面画布捕获。');
+      canvas.width = width; canvas.height = height;
+      s.canvas = canvas; s.context = canvas.getContext('2d', { alpha: false });
+      if (!s.context) throw new Error('无法创建托管页面画布。');
+      media = canvas.captureStream(0);
+    }
+    s.source = 'debugger';
+  } else {
+    media = await navigator.mediaDevices.getUserMedia(captureConstraints(message.streamId, width, height));
+    s.source = 'tab';
+  }
+  s.captureSize = { width, height };
+  for (const track of media.getVideoTracks()) {
+    track.contentHint = 'detail';
+    track.onended = () => end(s, '标签页捕获已停止。');
+  }
+  return media;
+}
+
+function startWatchdog(s) {
+  clearInterval(s.watchdog);
+  s.watchdog = setInterval(() => {
+    const timeout = setTimeout(() => end(s, '共享控制器失去响应。'), 5000);
+    notify(s, 'heartbeat').then(result => { if (!result?.alive) end(s, '共享控制器已重启，旧授权失效。'); })
+      .catch(() => end(s, '共享控制器不可用。')).finally(() => clearTimeout(timeout));
+  }, 5000);
+}
+
 async function capture(message) {
   if (typeof message.sessionId !== 'string' || !message.sessionId || active.has(message.sessionId)) throw new Error('无效或重复的媒体会话。');
   const allowed = ['balanced', 'maintain-framerate', 'maintain-resolution'];
@@ -52,21 +97,65 @@ async function capture(message) {
     inflight: 0, rateStart: performance.now(), rateCount: 0 };
   active.set(s.id, s);
   try {
-    const width = Math.max(16, Math.min(8192, Math.round(message.width || 1280)));
-    const height = Math.max(16, Math.min(8192, Math.round(message.height || 720)));
-    const media = await navigator.mediaDevices.getUserMedia(captureConstraints(message.streamId, width, height));
+    const media = await createMedia(message, s);
     if (active.get(s.id) !== s) { media.getTracks().forEach(track => track.stop()); throw new Error('共享已取消。'); }
-    s.media = media; s.captureSize = { width, height };
-    for (const track of media.getVideoTracks()) {
-      track.contentHint = 'detail';
-      track.onended = () => end(s, '标签页捕获已停止。');
-    }
-    s.watchdog = setInterval(() => {
-      const timeout = setTimeout(() => end(s, '共享控制器失去响应。'), 5000);
-      notify(s, 'heartbeat').then(result => { if (!result?.alive) end(s, '共享控制器已重启，旧授权失效。'); })
-        .catch(() => end(s, '共享控制器不可用。')).finally(() => clearTimeout(timeout));
-    }, 5000);
+    s.media = media;
+    startWatchdog(s);
   } catch (error) { end(s, error.message, false); throw error; }
+}
+
+async function replaceCapture(s, message) {
+  if (active.get(s.id) !== s || s.ended || s.source !== 'debugger') throw new Error('托管媒体会话已失效。');
+  const previous = s.media;
+  const previousWriter = s.frameWriter;
+  s.frameWriter = null; s.canvas = null; s.context = null;
+  const media = await createMedia({ ...message, source: 'debugger', captureMode: 'canvas' }, s);
+  if (active.get(s.id) !== s || s.ended) {
+    media.getTracks().forEach(track => track.stop());
+    throw new Error('共享已取消。');
+  }
+  const track = media.getVideoTracks()[0];
+  if (s.sender && track) await s.sender.replaceTrack(track);
+  s.media = media;
+  const abort = previousWriter?.abort?.();
+  await abort?.catch?.(() => {});
+  previous?.getTracks().forEach(oldTrack => {
+    oldTrack.onended = null;
+    oldTrack.stop();
+  });
+}
+function decodeBase64(data) {
+  if (typeof data !== 'string' || data.length > 16 * 1024 * 1024) throw new Error('托管页面截图无效。');
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+async function drawFrame(s, data, mimeType = 'image/jpeg') {
+  if (s.source !== 'debugger' || active.get(s.id) !== s || s.ended) return;
+  const type = mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+  const bitmap = await createImageBitmap(new Blob([decodeBase64(data)], { type }));
+  try {
+    if (active.get(s.id) !== s || s.ended) return;
+    if (s.frameWriter) {
+      // Deliver pixels directly: invisible offscreen canvases can stop producing
+      // captureStream frames when Chromium suspends their compositor.
+      const frame = new VideoFrame(bitmap, { timestamp: Math.round(performance.now() * 1000) });
+      try { await s.frameWriter.write(frame); } finally { frame.close(); }
+    } else {
+      if (s.canvas.width !== bitmap.width || s.canvas.height !== bitmap.height) {
+        s.canvas.width = bitmap.width; s.canvas.height = bitmap.height;
+      }
+      s.context.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
+      s.media.getVideoTracks()[0].requestFrame();
+    }
+    if (!s.captureSize || s.captureSize.width !== bitmap.width || s.captureSize.height !== bitmap.height) {
+      s.captureSize = { width: bitmap.width, height: bitmap.height };
+      await notify(s, 'capture-size', s.captureSize);
+    }
+  } finally {
+    bitmap.close();
+  }
 }
 function sendFeedback(s, payload) {
   if (s.channel?.readyState === 'open' && !s.ended) s.channel.send(JSON.stringify(payload));
@@ -85,6 +174,10 @@ async function resizeCapture(s, payload) {
   const operation = async () => {
     if (s.ended || active.get(s.id) !== s) return;
     const width = payload.pixelWidth, height = payload.pixelHeight;
+    if (s.source === 'debugger') {
+      s.expectedCaptureSize = { width, height };
+      return;
+    }
     const track = s.media?.getVideoTracks()[0];
     if (track?.readyState !== 'live' || s.captureSize?.width !== width || s.captureSize?.height !== height) {
       // A tab cannot have two active tabCapture requests. Stop only this source,
@@ -279,7 +372,10 @@ async function handle(message, sender) {
   }
   switch (message.command) {
     case 'clipboard-commit': return commitClipboard(s, message);
+    case 'replace-capture': return replaceCapture(s, message);
     case 'connect': return connect(s, message);
+    case 'frame': return drawFrame(s, message.data, message.mimeType);
+    case 'capture-size': return;
     case 'feedback': sendFeedback(s, message.payload); return;
     case 'resize': return resizeCapture(s, message.payload);
     case 'gate': s.gate = message.gate; sendGate(s); return;
