@@ -23,6 +23,7 @@ const archive = output + '.zip';
 if (existsSync(output) || existsSync(archive)) throw new Error(`Output already exists; preserve or explicitly remove it before repackaging: ${output}`);
 mkdirSync(output, { recursive: true });
 cpSync(join(buildRoot, 'release', 'share-my-window.exe'), join(output, 'share-my-window.exe'));
+cpSync('assets/share-my-window.ico', join(output, 'share-my-window.ico'));
 cpSync('extension', join(output, 'extension'), { recursive: true });
 cpSync('docs', join(output, 'docs'), { recursive: true });
 for (const file of ['README.md', 'README.en.md', 'LICENSE', 'CONTRIBUTING.md', 'CHANGELOG.md']) cpSync(file, join(output, file));
