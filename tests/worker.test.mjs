@@ -87,6 +87,31 @@ test('an old running server produces an actionable version message, not a dead c
   protocol = 2;
 });
 
+test('managed debugger detach recovers the same tab and media session', async () => {
+  const startManaged = rpc('start', {
+    server: 'http://192.168.1.20:18787',
+    managedAssignmentId: 'd'.repeat(64),
+    managedNoAuth: true,
+    managedHostId: 'e'.repeat(64),
+  });
+  await delay(5);
+  listeners.event({ tabId: 7 }, 'Page.screencastFrame', { data: 'aGVsbG8=', sessionId: 'initial' });
+  const started = await startManaged;
+  assert.equal(started.ok, true, started.error);
+  const sessionId = events.findLast(e => e.command === 'capture').sessionId;
+  const startCount = () => commands.filter(([method]) => method === 'Page.startScreencast').length;
+  listeners.detach({ tabId: 7 }, 'target-closed');
+  for (let i = 0; i < 40 && startCount() < 2; i++) await delay(5);
+  assert.equal(startCount(), 2, 'recovery must restart capture on the existing tab');
+  listeners.event({ tabId: 7 }, 'Page.screencastFrame', { data: 'aGVsbG8=', sessionId: 'recovered' });
+  await delay(20);
+  const status = await rpc('status');
+  assert.equal(status.value.active, true);
+  assert.equal(status.value.tabId, 7);
+  assert.equal(events.some(event => event.command === 'stop' && event.sessionId === sessionId), false);
+  await rpc('stop');
+});
+
 test('local clipboard transactions block following input and reject navigation or stale delivery', async () => {
   const started = await rpc('start', { server: 'http://192.168.1.20:18787', admin: 'x'.repeat(64) });
   assert.equal(started.ok, true, started.error);
