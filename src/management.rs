@@ -736,6 +736,51 @@ fn pending_cleanup<'a>(data: &'a Data, user_id: &str, resource_id: &str) -> Opti
     })
 }
 
+fn expire_stale_cleanup(data: &mut Data, user_id: &str, resource: &Resource) -> bool {
+    let host_offline = data
+        .hosts
+        .iter()
+        .find(|host| host.id == resource.host_id)
+        .is_none_or(|host| !host_online(host));
+    if !host_offline {
+        return false;
+    }
+    let timestamp = now();
+    let stale_ids: Vec<String> = data
+        .assignments
+        .iter()
+        .filter(|assignment| {
+            assignment.user_id == user_id
+                && assignment.resource_id == resource.id
+                && matches!(assignment.status.as_str(), "failed" | "releasing")
+                && data.commands.iter().any(|command| {
+                    command.assignment_id == assignment.id
+                        && command.kind == "release"
+                        && !command.done
+                        && timestamp.saturating_sub(command.created_at) >= START_TIMEOUT_SECONDS
+                })
+        })
+        .map(|assignment| assignment.id.clone())
+        .collect();
+    if stale_ids.is_empty() {
+        return false;
+    }
+    for command in &mut data.commands {
+        if stale_ids.iter().any(|id| id == &command.assignment_id) && command.kind == "release" {
+            command.done = true;
+        }
+    }
+    for assignment in &mut data.assignments {
+        if stale_ids.iter().any(|id| id == &assignment.id) {
+            assignment.status = "failed".into();
+            assignment.room_id = None;
+            assignment.error = Some("托管窗口已关闭".into());
+            assignment.updated_at = timestamp;
+        }
+    }
+    true
+}
+
 fn access_link<'a>(data: &'a Data, resource_id: &str, user_id: &str) -> Option<&'a AccessLink> {
     data.access_links
         .iter()
@@ -1942,6 +1987,7 @@ async fn ensure_assignment(
     if !data.users.iter().any(|user| user.id == user_id) {
         return Err("用户已删除".into());
     }
+    expire_stale_cleanup(data, user_id, resource);
     if pending_cleanup(data, user_id, &resource.id).is_some() {
         wake_host(state, data, &resource.host_id, false)?;
         return Err("旧分享窗口正在关闭，请稍候".into());
