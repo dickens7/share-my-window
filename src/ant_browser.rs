@@ -2,6 +2,8 @@ use reqwest::{Client, Method};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use std::env;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -69,8 +71,79 @@ foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*
     }
     #[cfg(not(windows))]
     {
-        None
+        #[cfg(target_os = "macos")]
+        {
+            let mut candidates = vec![
+                PathBuf::from("/Applications/AntBrowser.app/Contents/MacOS/ant-chrome"),
+                PathBuf::from(
+                    "/Applications/AntBrowser-1.8.0-macos-arm64.app/Contents/MacOS/ant-chrome",
+                ),
+            ];
+            if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+                candidates.push(home.join("Applications/AntBrowser.app/Contents/MacOS/ant-chrome"));
+                candidates.push(home.join(
+                    "Applications/AntBrowser-1.8.0-macos-arm64.app/Contents/MacOS/ant-chrome",
+                ));
+            }
+            for root in [
+                Some(PathBuf::from("/Applications")),
+                env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| home.join("Applications")),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let Ok(entries) = fs::read_dir(root) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = path
+                        .file_name()
+                        .and_then(|value| value.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if path.extension().and_then(|value| value.to_str()) == Some("app")
+                        && (name.contains("antbrowser") || name.contains("ant browser"))
+                    {
+                        candidates.push(path.join("Contents/MacOS/ant-chrome"));
+                    }
+                }
+            }
+            candidates
+                .into_iter()
+                .find(|path| path.is_file())
+                .map(|path| path.to_string_lossy().into_owned())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
     }
+}
+
+fn resolve_executable(path: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(path.trim());
+    if path.is_file() {
+        return Some(path);
+    }
+    #[cfg(target_os = "macos")]
+    if path.is_dir() {
+        let bundled = path.join("Contents/MacOS/ant-chrome");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    None
+}
+
+fn configured_executable(settings: &Settings) -> Option<PathBuf> {
+    settings
+        .executable_path
+        .as_deref()
+        .and_then(resolve_executable)
+        .or_else(|| discover_executable().map(PathBuf::from))
 }
 
 pub(crate) struct Api {
@@ -173,14 +246,10 @@ impl Api {
         {
             return Ok(());
         }
-        let path = self
-            .settings
-            .executable_path
-            .as_ref()
-            .filter(|p| PathBuf::from(p).is_file())
+        let path = configured_executable(&self.settings)
             .ok_or("AntBrowser 未运行，请启动它或在连接设置中配置程序路径")?;
-        let mut command = std::process::Command::new(path);
-        if let Some(parent) = std::path::Path::new(path).parent() {
+        let mut command = std::process::Command::new(&path);
+        if let Some(parent) = path.parent() {
             command.current_dir(parent);
         }
         command
@@ -272,13 +341,10 @@ impl Api {
         profile: &Profile,
         extension: &Path,
     ) -> Result<(), String> {
-        let executable = self
-            .settings
-            .executable_path
-            .as_deref()
-            .filter(|path| Path::new(path).is_file())
+        let executable = configured_executable(&self.settings)
             .ok_or("AntBrowser 程序路径无效，无法注册托管扩展")?
-            .to_owned();
+            .to_string_lossy()
+            .into_owned();
         let data_root = profile_data_root(profile, &executable)?;
         let database = data_root.join("app.db");
         let profile_id = profile.profile_id.clone();
@@ -373,6 +439,15 @@ fn profile_data_root(profile: &Profile, executable: &str) -> Result<PathBuf, Str
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if !candidate.is_absolute() {
+            if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+                let root = macos_data_root(&home);
+                if root.join("app.db").is_file() {
+                    return Ok(root);
+                }
+            }
+        }
     }
     let install_root = Path::new(executable)
         .parent()
@@ -383,6 +458,11 @@ fn profile_data_root(profile: &Profile, executable: &str) -> Result<PathBuf, Str
     } else {
         Err("找不到 AntBrowser 数据库 app.db，请检查安装路径".into())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_data_root(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/ant-browser/data")
 }
 
 fn register_extension_in_database(
@@ -710,5 +790,15 @@ mod tests {
             root
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_ant_data_root_is_under_application_support() {
+        let home = Path::new("/Users/tester");
+        assert_eq!(
+            macos_data_root(home),
+            PathBuf::from("/Users/tester/Library/Application Support/ant-browser/data")
+        );
     }
 }
