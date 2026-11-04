@@ -86,7 +86,7 @@ function signal(s, message) {
 function finish(s, reason) {
   if (!s || s.ended) return;
   input.release(); s.ended = true;
-  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearInterval(s.ping); clearInterval(s.displayPoll);
+  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearTimeout(s.videoTimer); clearInterval(s.ping); clearInterval(s.displayPoll);
   s.channel?.close(); s.clipboard?.close(); s.pc?.close();
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
   s.ws?.close();
@@ -146,6 +146,9 @@ async function makePeer(s, offer) {
   await pc.setLocalDescription(await pc.createAnswer());
   signal(s, { type: 'signal', kind: 'answer', value: pc.localDescription.toJSON() });
   s.peerTimer = setTimeout(() => finish(s, '画面连接超时，请检查两端网络。'), 25000);
+  s.videoTimer = setTimeout(() => {
+    if (!s.ended && (!video.videoWidth || !video.videoHeight)) finish(s, '已连接但没有收到视频画面，请重新打开分享链接。');
+  }, 8000);
 }
 async function receive(s, message) {
   if (s.ended) return;
@@ -219,7 +222,10 @@ $('join-form').onsubmit = e => {
   catch (error) { status(error.message); }
 };
 $('page-dialog').addEventListener('close', () => { if (ready()) { sendInput({ kind: 'dialog', accept: $('page-dialog').returnValue === 'ok', text: $('dialog-text').value }); input.focus(); } });
-video.addEventListener('loadeddata', () => { $('placeholder').hidden = true; showToolbar(); updateDimensions(); });
+video.addEventListener('loadeddata', () => {
+  if (context?.videoTimer) { clearTimeout(context.videoTimer); context.videoTimer = null; }
+  $('placeholder').hidden = true; showToolbar(); updateDimensions();
+});
 video.addEventListener('resize', updateDimensions);
 video.addEventListener('click', () => { if (video.paused) void video.play().catch(() => {}); });
 window.addEventListener('pagehide', () => { accessController?.abort(); finish(context, '接收页面已关闭。'); });
