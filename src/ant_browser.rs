@@ -369,12 +369,22 @@ impl Api {
     ) -> Result<(), String> {
         let mut body = json!({"selector":{"profileId": profile_id}, "timeoutMs":45000});
         if !running {
-            body["launchArgs"] = json!([
+            let launch_args = vec![
                 "--enable-unsafe-extension-debugging",
                 "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding",
-                "--disable-backgrounding-occluded-windows"
-            ]);
+                "--disable-backgrounding-occluded-windows",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect::<Vec<_>>();
+            #[cfg(target_os = "macos")]
+            let launch_args = {
+                let mut launch_args = launch_args;
+                launch_args.push(format!("--load-extension={}", extension.display()));
+                launch_args
+            };
+            body["launchArgs"] = json!(launch_args);
             body["startUrls"] = json!([startup]);
             body["skipDefaultStartUrls"] = json!(true);
         }
@@ -416,6 +426,13 @@ impl Api {
             || url.fragment().is_some()
         {
             return Err("AntBrowser 调试连接必须属于当前本机环境".into());
+        }
+        #[cfg(target_os = "macos")]
+        if !running {
+            // Chrome on macOS does not expose the Extensions CDP domain. The
+            // extension was loaded with --load-extension above, so no dynamic
+            // CDP install step is needed here.
+            return Ok(());
         }
         tokio::time::timeout(
             Duration::from_secs(20),
