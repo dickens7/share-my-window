@@ -151,6 +151,7 @@ async function drawFrame(s, data, mimeType = 'image/jpeg') {
     }
     if (!s.captureSize || s.captureSize.width !== bitmap.width || s.captureSize.height !== bitmap.height) {
       s.captureSize = { width: bitmap.width, height: bitmap.height };
+      await applyVideoPreference(s);
       await notify(s, 'capture-size', s.captureSize);
     }
   } finally {
@@ -167,6 +168,11 @@ async function applyVideoPreference(s) {
     p.encodings ??= [{}];
     for (const encoding of p.encodings) { encoding.scaleResolutionDownBy = 1; encoding.maxFramerate = 60; }
     await s.sender.setParameters(p);
+    const bitrate = Math.min(32_000_000, Math.max(8_000_000,
+      Math.round((s.captureSize?.width || 1280) * (s.captureSize?.height || 720) * 8)));
+    const quality = s.sender.getParameters(); quality.degradationPreference = s.degradationPreference; quality.encodings ??= [{}];
+    for (const encoding of quality.encodings) encoding.maxBitrate = bitrate;
+    await s.sender.setParameters(quality);
   } catch { /* Browser-specific encoder hints must not break the connection. */ }
 }
 async function resizeCapture(s, payload) {
