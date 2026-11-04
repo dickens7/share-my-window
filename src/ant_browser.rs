@@ -138,6 +138,10 @@ fn resolve_executable(path: &str) -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn valid_executable_path(path: &str) -> bool {
+    resolve_executable(path).is_some()
+}
+
 fn configured_executable(settings: &Settings) -> Option<PathBuf> {
     settings
         .executable_path

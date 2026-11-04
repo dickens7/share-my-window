@@ -1228,7 +1228,8 @@ async fn update_ant_settings(
             .as_ref()
             .is_some_and(|key| key.len() > 512 || key.chars().any(char::is_control))
         || body.executable_path.as_deref().is_some_and(|p| {
-            !p.is_empty() && (!valid_launch_path(p) || !PathBuf::from(p).is_file())
+            !p.is_empty()
+                && (!valid_launch_path(p) || !crate::ant_browser::valid_executable_path(p))
         })
     {
         return problem(
