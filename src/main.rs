@@ -151,8 +151,9 @@ async fn run() -> Result<(), Box<dyn Error>> {
     } else {
         println!("Owner setup token loaded from SWM_ADMIN_TOKEN (not printed).");
     }
+    let shutdown_state = state.clone();
     let router = app(state);
-    if let (Some(cert), Some(key)) = (cert, key) {
+    let serve_result = if let (Some(cert), Some(key)) = (cert, key) {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
         let handle = axum_server::Handle::new();
@@ -167,7 +168,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         axum_server::bind_rustls(bind, tls)
             .handle(handle)
             .serve(router.into_make_service())
-            .await?;
+            .await
     } else {
         let listener = tokio::net::TcpListener::bind(bind).await?;
         let mut shutdown = shutdown_rx;
@@ -178,10 +179,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
                     _ = shutdown.changed() => {},
                 }
             })
-            .await?;
-    }
+            .await
+    };
+    shutdown_state.stop_browser_children();
     #[cfg(windows)]
     tray_handle.stop();
+    serve_result?;
     Ok(())
 }
 

@@ -155,8 +155,7 @@ let managedPollTimer = null;
 function scheduleManagedPoll() {
   clearTimeout(managedPollTimer);
   managedPollTimer = setTimeout(() => {
-    void managedPoll().catch(() => {});
-    scheduleManagedPoll();
+    void managedPoll().catch(() => {}).finally(scheduleManagedPoll);
   }, 2000);
   managedPollTimer.unref?.();
 }

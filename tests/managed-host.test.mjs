@@ -78,6 +78,47 @@ test('unexpectedly closed managed tabs report a lost assignment', async () => {
   assert.equal(f.host.jobs.size, 0);
 });
 
+test('managed state saves are serialized to avoid stale storage overwrites', async () => {
+  const f = fixture(); let unblock;
+  let active = 0; let maximum = 0; let started = 0;
+  f.io.persist = async () => {
+    started++;
+    active++; maximum = Math.max(maximum, active);
+    await new Promise(resolve => { unblock = resolve; });
+    active--;
+  };
+  const first = f.host.save();
+  await new Promise(resolve => setImmediate(resolve));
+  const second = f.host.save();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started, 1);
+  assert.equal(maximum, 1);
+  unblock();
+  await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started, 2);
+  unblock();
+  await second;
+  assert.equal(maximum, 1);
+});
+
+test('missing managed tabs are reported as lost during polling', async () => {
+  const f = fixture();
+  f.io.poll = async () => ({ commands: [] });
+  f.io.inspect = async () => null;
+  await f.host.restore([{
+    assignmentId: 'assignment',
+    tabId: 44,
+    command: f.commands[0],
+    config: { server: 'http://fixture.test' },
+    state: 'active',
+    result: { ok: true, status: 'ready', roomId: 'room', hostToken: 'secret' },
+  }]);
+  await f.host.poll({});
+  assert.equal(f.calls.results.at(-1).result.status, 'lost');
+  assert.equal(f.host.jobs.size, 0);
+});
+
 test('restored active media is reported lost before the next assignment poll', async () => {
   const f = fixture();
   f.io.poll = async () => ({ commands: [] });

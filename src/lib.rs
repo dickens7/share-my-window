@@ -187,6 +187,19 @@ impl AppState {
             }
         }
     }
+    pub fn stop_browser_children(&self) {
+        let children = self
+            .browser_children
+            .lock()
+            .map(|mut children| std::mem::take(&mut *children))
+            .unwrap_or_default();
+        for (_, mut child) in children {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
     async fn disconnect_peer(&self, id: &str, role: Role, own: &mpsc::Sender<Value>, reason: &str) {
         let host_should_close = {
             let mut rooms = self.rooms.lock().await;

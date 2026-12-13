@@ -7,6 +7,7 @@ export class ManagedHost {
     this.ignoredTabs = new Set();
     this.busy = false;
     this.error = '';
+    this.saveChain = Promise.resolve();
   }
 
   async restore(saved = []) {
@@ -65,7 +66,10 @@ export class ManagedHost {
   }
 
   async save() {
-    await this.io.persist(this.snapshot());
+    const snapshot = this.snapshot();
+    const task = this.saveChain.catch(() => {}).then(() => this.io.persist(snapshot));
+    this.saveChain = task;
+    await task;
   }
 
   async refresh() {
@@ -74,7 +78,14 @@ export class ManagedHost {
     for (const job of this.jobs.values()) {
       if (!Number.isInteger(job.tabId)) continue;
       const tab = await this.io.inspect(job.tabId);
-      if (!tab) continue;
+      if (!tab) {
+        if (job.state !== 'lost') {
+          job.state = 'lost';
+          job.error = '托管标签页已关闭。';
+          changed = true;
+        }
+        continue;
+      }
       if (job.windowId !== tab.windowId || job.title !== (tab.title || '') || job.url !== (tab.url || '')) {
         job.windowId = Number.isInteger(tab.windowId) ? tab.windowId : job.windowId;
         job.title = tab.title || '';
@@ -205,11 +216,11 @@ export class ManagedHost {
       await this.refresh();
       let staleChanged = false;
       for (const job of [...this.jobs.values()]) {
-        if (job.state !== 'stale') continue;
+        if (!['stale', 'lost'].includes(job.state)) continue;
         await this.report(job.config || config, job.command, {
           ok: false,
           status: 'lost',
-          error: '扩展重新启动，旧托管媒体会话已失效。',
+          error: job.error || '扩展重新启动，旧托管媒体会话已失效。',
         });
         await this.io.close(job.tabId);
         this.jobs.delete(job.assignmentId);
