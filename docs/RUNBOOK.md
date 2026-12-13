@@ -149,7 +149,7 @@ Remove-NetFirewallRule -DisplayName "Share My Window - Browser WebRTC UDP - LAN"
 | SWM_EXTENSION_ID | 可选部署限制；普通 LAN 使用不需要设置 |
 | SWM_DATA_FILE | 默认 `.local/management.json`；管理后台的主机、用户、资源和会话状态文件 |
 | SWM_BROWSER_DATA_DIR | 默认 `.local/managed-browsers`；本机托管的持久浏览器配置和配套扩展目录 |
-| SWM_NO_AUTH | 设为 `1` 开启本机管理调试模式；不用于生产 |
+| SWM_NO_AUTH | 设为 `1` 开启本机管理调试模式；服务必须绑定回环地址，不用于生产 |
 
 服务地址记在扩展 local storage，连接令牌只记在当前浏览器 session storage。需要 HTTPS 时配置成对 PEM，并设置匹配的 https 公开地址；HTTP 仍然是默认。
 

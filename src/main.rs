@@ -52,6 +52,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let admin = env::var("SWM_ADMIN_TOKEN").unwrap_or_else(|_| random_token());
     let mut config = Config::new(&public_origin, admin.clone())?;
     config.dev_no_auth = env::var("SWM_NO_AUTH").is_ok_and(|value| value == "1");
+    if config.dev_no_auth && !bind.ip().is_loopback() {
+        return Err(
+            "SWM_NO_AUTH=1 仅允许绑定回环地址，请设置 SWM_BIND=127.0.0.1:<port> 或关闭免鉴权模式"
+                .into(),
+        );
+    }
     config.extension_id = env::var("SWM_EXTENSION_ID").ok();
     if let Some(path) = env::var_os("SWM_BROWSER_DATA_DIR") {
         config.browser_data_dir = PathBuf::from(path);

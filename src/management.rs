@@ -1,10 +1,13 @@
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::PathBuf, process::Command as ProcessCommand};
+use std::{collections::HashSet, fs, io, path::PathBuf, process::Command as ProcessCommand};
 
 const ONLINE_SECONDS: u64 = 45;
 const MAX_COMMANDS_PER_POLL: usize = 16;
 const START_TIMEOUT_SECONDS: u64 = 90;
+const HISTORY_RETENTION_SECONDS: u64 = 30 * 24 * 60 * 60;
+const MAX_ASSIGNMENT_HISTORY: usize = 512;
+const MAX_COMMAND_HISTORY: usize = 1024;
 
 fn now() -> u64 {
     SystemTime::now()
@@ -128,6 +131,78 @@ struct Data {
     access_links: Vec<AccessLink>,
 }
 
+fn assignment_timestamp(assignment: &Assignment) -> u64 {
+    assignment.created_at.max(assignment.updated_at)
+}
+
+fn command_timestamp(command: &Command) -> u64 {
+    command.created_at
+}
+
+// Keep active state and a bounded amount of recent history. This runs before
+// durable commits so long-running hosts cannot grow management.json forever.
+fn prune_history(data: &mut Data) {
+    let cutoff = now().saturating_sub(HISTORY_RETENTION_SECONDS);
+    data.assignments
+        .retain(|assignment| !assignment.terminal() || assignment_timestamp(assignment) >= cutoff);
+
+    if data.assignments.len() > MAX_ASSIGNMENT_HISTORY {
+        let remove_count = data.assignments.len() - MAX_ASSIGNMENT_HISTORY;
+        let mut candidates: Vec<_> = data
+            .assignments
+            .iter()
+            .filter(|assignment| assignment.terminal())
+            .map(|assignment| (assignment.id.clone(), assignment_timestamp(assignment)))
+            .collect();
+        candidates.sort_by_key(|(_, timestamp)| *timestamp);
+        let remove_ids: HashSet<_> = candidates
+            .into_iter()
+            .take(remove_count)
+            .map(|(id, _)| id)
+            .collect();
+        data.assignments
+            .retain(|assignment| !remove_ids.contains(&assignment.id));
+    }
+
+    let assignment_ids: HashSet<_> = data
+        .assignments
+        .iter()
+        .map(|assignment| assignment.id.clone())
+        .collect();
+    let active_assignment_ids: HashSet<_> = data
+        .assignments
+        .iter()
+        .filter(|assignment| !assignment.terminal())
+        .map(|assignment| assignment.id.clone())
+        .collect();
+    data.commands.retain(|command| {
+        !command.done
+            || (assignment_ids.contains(&command.assignment_id)
+                && (active_assignment_ids.contains(&command.assignment_id)
+                    || command_timestamp(command) >= cutoff))
+    });
+
+    if data.commands.len() > MAX_COMMAND_HISTORY {
+        let remove_count = data.commands.len() - MAX_COMMAND_HISTORY;
+        let mut candidates: Vec<_> = data
+            .commands
+            .iter()
+            .filter(|command| {
+                command.done && !active_assignment_ids.contains(&command.assignment_id)
+            })
+            .map(|command| (command.id.clone(), command_timestamp(command)))
+            .collect();
+        candidates.sort_by_key(|(_, timestamp)| *timestamp);
+        let remove_ids: HashSet<_> = candidates
+            .into_iter()
+            .take(remove_count)
+            .map(|(id, _)| id)
+            .collect();
+        data.commands
+            .retain(|command| !remove_ids.contains(&command.id));
+    }
+}
+
 #[derive(Default)]
 pub struct Management {
     data: Data,
@@ -205,6 +280,8 @@ impl Management {
             }
         }
 
+        prune_history(&mut data);
+
         let store = Self {
             data,
             path: Some(path),
@@ -243,7 +320,8 @@ impl Management {
     }
 
     #[allow(clippy::result_large_err)]
-    fn commit(&mut self, data: Data) -> Result<(), Response> {
+    fn commit(&mut self, mut data: Data) -> Result<(), Response> {
+        prune_history(&mut data);
         self.persist(&data).map_err(|error| {
             problem(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -736,15 +814,7 @@ fn pending_cleanup<'a>(data: &'a Data, user_id: &str, resource_id: &str) -> Opti
     })
 }
 
-fn expire_stale_cleanup(data: &mut Data, user_id: &str, resource: &Resource) -> bool {
-    let host_offline = data
-        .hosts
-        .iter()
-        .find(|host| host.id == resource.host_id)
-        .is_none_or(|host| !host_online(host));
-    if !host_offline {
-        return false;
-    }
+fn expire_stale_cleanup(data: &mut Data, user_id: &str, resource: &Resource) -> Vec<String> {
     let timestamp = now();
     let stale_ids: Vec<String> = data
         .assignments
@@ -763,8 +833,14 @@ fn expire_stale_cleanup(data: &mut Data, user_id: &str, resource: &Resource) -> 
         .map(|assignment| assignment.id.clone())
         .collect();
     if stale_ids.is_empty() {
-        return false;
+        return Vec::new();
     }
+    let stale_rooms: Vec<String> = data
+        .assignments
+        .iter()
+        .filter(|assignment| stale_ids.iter().any(|id| id == &assignment.id))
+        .filter_map(|assignment| assignment.room_id.clone())
+        .collect();
     for command in &mut data.commands {
         if stale_ids.iter().any(|id| id == &command.assignment_id) && command.kind == "release" {
             command.done = true;
@@ -774,11 +850,11 @@ fn expire_stale_cleanup(data: &mut Data, user_id: &str, resource: &Resource) -> 
         if stale_ids.iter().any(|id| id == &assignment.id) {
             assignment.status = "failed".into();
             assignment.room_id = None;
-            assignment.error = Some("托管窗口已关闭".into());
+            assignment.error = Some("托管窗口关闭超时，请检查浏览器后重试".into());
             assignment.updated_at = timestamp;
         }
     }
-    true
+    stale_rooms
 }
 
 fn access_link<'a>(data: &'a Data, resource_id: &str, user_id: &str) -> Option<&'a AccessLink> {
@@ -1004,10 +1080,9 @@ struct LocalAuth {
 
 async fn local_auth(State(state): State<AppState>, Json(body): Json<LocalAuth>) -> Response {
     let mut code = state.local_auth_code.lock().await;
-    if code
-        .as_deref()
-        .is_some_and(|expected| crate::matches_secret(&body.code, expected))
-    {
+    if code.as_ref().is_some_and(|issued| {
+        issued.expires_at > Instant::now() && crate::matches_secret(&body.code, &issued.value)
+    }) {
         *code = None;
         return Json(json!({"token": state.config.admin_token})).into_response();
     }
@@ -1344,7 +1419,13 @@ async fn register_ant(
     let name: String = body
         .name
         .chars()
-        .map(|character| if character.is_control() { ' ' } else { character })
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
         .collect();
     let name = name.trim();
     if !valid_name(name) || !crate::ant_browser::valid_profile_id(&body.profile_id) {
@@ -1842,6 +1923,25 @@ async fn delete_host(
     if let Err(error) = store.commit(data) {
         return error;
     }
+    drop(store);
+
+    if let Ok(mut windows) = state.managed_windows.lock() {
+        windows.remove(&id);
+    }
+    if let Ok(mut tasks) = state.ant_tasks.lock() {
+        tasks.remove(&id);
+    }
+    if let Ok(mut ready) = state.ant_extension_ready.lock() {
+        ready.remove(&id);
+    }
+    if let Ok(mut children) = state.browser_children.lock()
+        && let Some(mut child) = children.remove(&id)
+    {
+        let _ = child.kill();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -1987,7 +2087,10 @@ async fn ensure_assignment(
     if !data.users.iter().any(|user| user.id == user_id) {
         return Err("用户已删除".into());
     }
-    expire_stale_cleanup(data, user_id, resource);
+    let stale_rooms = expire_stale_cleanup(data, user_id, resource);
+    for room_id in stale_rooms {
+        state.close_room(&room_id, "release-timeout").await;
+    }
     if pending_cleanup(data, user_id, &resource.id).is_some() {
         wake_host(state, data, &resource.host_id, false)?;
         return Err("旧分享窗口正在关闭，请稍候".into());
@@ -2304,7 +2407,14 @@ async fn release(
     if let Err(error) = store.commit(data) {
         return error;
     }
-    Json(store.data.assignments[index].clone()).into_response()
+    let response = store
+        .data
+        .assignments
+        .iter()
+        .find(|assignment| assignment.id == id)
+        .cloned()
+        .unwrap_or(assignment);
+    Json(response).into_response()
 }
 
 async fn focus(
@@ -2392,14 +2502,10 @@ async fn poll_get(State(state): State<AppState>, headers: HeaderMap) -> Response
     let Some(host_id) = store.request_host_id(&state.config, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let mut data = store.data.clone();
-    let Some(host) = data.hosts.iter_mut().find(|host| host.id == host_id) else {
+    let Some(host) = store.data.hosts.iter_mut().find(|host| host.id == host_id) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     host.last_seen = now();
-    if let Err(error) = store.commit(data) {
-        return error;
-    }
     let commands: Vec<_> = store
         .data
         .commands
@@ -2438,7 +2544,18 @@ async fn poll_post(
     headers: HeaderMap,
     Json(body): Json<HostPoll>,
 ) -> Response {
+    let snapshot_bytes: usize = body
+        .windows
+        .iter()
+        .map(|window| {
+            window.title.len()
+                + window.url.len()
+                + window.state.len()
+                + window.assignment_id.as_ref().map_or(0, String::len)
+        })
+        .sum();
     if body.windows.len() > 128
+        || snapshot_bytes > 480 * 1024
         || body.windows.iter().any(|window| {
             window.title.len() > 1000
                 || window.url.len() > 4096
@@ -2637,4 +2754,95 @@ async fn result(
         return error;
     }
     Json(json!({"ok": true})).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assignment(id: &str, status: &str, timestamp: u64) -> Assignment {
+        Assignment {
+            id: id.into(),
+            user_id: "user".into(),
+            resource_id: "resource".into(),
+            host_id: "host".into(),
+            status: status.into(),
+            room_id: None,
+            error: None,
+            created_at: timestamp,
+            updated_at: timestamp,
+        }
+    }
+
+    #[test]
+    fn history_pruning_keeps_active_state_and_bounds_recent_records() {
+        let timestamp = now();
+        let mut data = Data::default();
+        data.assignments
+            .push(assignment("active", "ready", timestamp));
+        for index in 0..(MAX_ASSIGNMENT_HISTORY + 32) {
+            data.assignments.push(assignment(
+                &format!("released-{index}"),
+                "released",
+                timestamp,
+            ));
+        }
+        data.assignments.push(assignment(
+            "old",
+            "failed",
+            timestamp - HISTORY_RETENTION_SECONDS - 1,
+        ));
+        prune_history(&mut data);
+
+        assert!(data.assignments.iter().any(|item| item.id == "active"));
+        assert!(!data.assignments.iter().any(|item| item.id == "old"));
+        assert!(data.assignments.len() <= MAX_ASSIGNMENT_HISTORY);
+    }
+
+    #[test]
+    fn release_cleanup_expires_even_when_host_is_still_online() {
+        let timestamp = now();
+        let mut data = Data::default();
+        data.hosts.push(Identity {
+            id: "host".into(),
+            name: "Host".into(),
+            token: random_token(),
+            last_seen: timestamp,
+            launch_path: None,
+            launch_args: Vec::new(),
+            last_launch_at: 0,
+            local_managed: false,
+            ant_profile: None,
+        });
+        let resource = Resource {
+            id: "resource".into(),
+            name: "Site".into(),
+            host_id: "host".into(),
+            url: "https://example.test".into(),
+            capacity: 1,
+            enabled: true,
+            allowed_user_ids: vec!["user".into()],
+        };
+        data.assignments.push(assignment(
+            "assignment",
+            "releasing",
+            timestamp - START_TIMEOUT_SECONDS - 1,
+        ));
+        data.assignments[0].room_id = Some("room".into());
+        data.commands.push(Command {
+            id: "command".into(),
+            kind: "release".into(),
+            assignment_id: "assignment".into(),
+            host_id: "host".into(),
+            url: None,
+            done: false,
+            attention: false,
+            error: None,
+            created_at: timestamp - START_TIMEOUT_SECONDS - 1,
+        });
+
+        assert!(!expire_stale_cleanup(&mut data, "user", &resource).is_empty());
+        assert_eq!(data.assignments[0].status, "failed");
+        assert!(data.commands[0].done);
+    }
 }

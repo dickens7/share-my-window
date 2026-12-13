@@ -221,7 +221,18 @@ async function startManagedCapture(s) {
     everyNthFrame: 1,
     captureBeyondViewport: false,
   });
-  await firstFrame;
+  let timeoutId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => reject(new Error('托管页面在 10 秒内没有产生画面。')), 10000);
+  });
+  try {
+    await Promise.race([firstFrame, timeoutPromise]);
+  } catch (error) {
+    loop.stop();
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 function view(tabId) {
   const s = tabs.get(tabId);
@@ -301,8 +312,11 @@ async function begin(s, admin) {
   }
   let response;
   try {
+    const headers = s.managedNoAuth
+      ? (s.managedHostId ? { 'x-swm-host-id': s.managedHostId } : {})
+      : { Authorization: `Bearer ${admin}` };
     response = await fetch(s.server + '/api/rooms', { method: 'POST', credentials: 'omit', cache: 'no-store',
-      headers: s.managedNoAuth ? { 'x-swm-host-id': s.managedHostId || '' } : { Authorization: `Bearer ${admin}` }, signal: AbortSignal.timeout(8000) });
+      headers, signal: AbortSignal.timeout(8000) });
   } catch { throw new Error(`无法连接 ${s.server}。请确认服务已启动、浏览器代理已对该 IP 直连。`); }
   if (!response.ok) throw new Error(`连接服务失败（HTTP ${response.status}），请检查地址与连接令牌。`);
   const room = await response.json();
