@@ -47,6 +47,11 @@ test('receiver size and DPR preserve CSS layout rather than stretching a fixed v
   const big = deviceMetrics({ width: 7680, height: 4320, dpr: 3 });
   assert.equal(big.width, 7680); assert.ok(big.deviceScaleFactor <= 8192 / 7680);
 });
+test('resize repair is an optional boolean and remains strict', () => {
+  assert.ok(parseInput(envelope({ kind: 'resize', width: 1600, height: 900, dpr: 1, repair: true })));
+  assert.ok(parseInput(envelope({ kind: 'resize', width: 1600, height: 900, dpr: 1, repair: false })));
+  assert.equal(parseInput(envelope({ kind: 'resize', width: 1600, height: 900, dpr: 1, repair: 'yes' })), null);
+});
 test('mouse bursts never prevent a release event from clearing stuck keys', () => {
   let now = 0; const gate = new InputGate(() => now); gate.setEnabled(true);
   for (let seq = 1; seq <= 1100; seq++) gate.accept(envelope({ seq, kind: 'resize', width: 900, height: 600, dpr: 1 }));

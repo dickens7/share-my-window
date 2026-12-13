@@ -186,7 +186,7 @@ async function resizeCapture(s, payload) {
       return;
     }
     const track = s.media?.getVideoTracks()[0];
-    if (track?.readyState !== 'live' || s.captureSize?.width !== width || s.captureSize?.height !== height) {
+    if (payload.repair === true || track?.readyState !== 'live' || s.captureSize?.width !== width || s.captureSize?.height !== height) {
       // A tab cannot have two active tabCapture requests. Stop only this source,
       // not the PeerConnection: the receiver retains the last frame while replacing.
       stopCapture(s.media);

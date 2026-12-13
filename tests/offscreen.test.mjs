@@ -73,8 +73,9 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     assert.equal(opened[1].video.mandatory.minWidth,1600);assert.equal(opened[1].video.mandatory.minHeight,900);
     assert.ok(sent.some(m=>m.type==='viewport'&&m.captureWidth===1600&&m.captureHeight===900));
     await rpc('resize',{payload});assert.equal(ids,1,'unchanged navigation geometry must not recapture');
+    await rpc('resize',{payload:{...payload,repair:true}});assert.equal(ids,2,'repair must renew an unchanged tab capture');
     await Promise.all([rpc('resize',{payload:{...payload,pixelWidth:800,pixelHeight:1200}}),rpc('resize',{payload:{...payload,pixelWidth:2880,pixelHeight:1800}})]);
-    assert.equal(ids,3);assert.equal(replacements,3);assert.equal(connections,1);
+    assert.equal(ids,4);assert.equal(replacements,4);assert.equal(connections,1);
     assert.equal(tracks.at(-1).getSettings().width,2880);assert.equal(tracks.at(-1).readyState,'live');
     assert.equal(encoding.degradationPreference,'maintain-framerate');
     firstControl.onmessage({data:'{"input":"sample"}'});await delay(5);assert.ok(notifications.some(m=>m.command==='input'));

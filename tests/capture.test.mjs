@@ -27,3 +27,11 @@ test('failed capture resize can retry identical geometry and still restores emul
   await assert.rejects(broken.fit(size)); await broken.close();
   assert.equal(commands.filter(m=>m==='Emulation.clearDeviceMetricsOverride').length,2);
 });
+test('resize repair reapplies identical page metrics', async () => {
+  const commands = [];
+  const controller = new PageController(async method => { commands.push(method); }, async () => {});
+  const size = { kind: 'resize', width: 1600, height: 900, dpr: 1 };
+  await controller.dispatch(size);
+  await controller.dispatch({ ...size, repair: true });
+  assert.equal(commands.filter(method => method === 'Emulation.setDeviceMetricsOverride').length, 2);
+});

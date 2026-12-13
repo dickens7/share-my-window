@@ -1,10 +1,10 @@
-import { parseInvite, randomTransferId, videoPoint, validGate } from './viewer-core.js';
+import { parseInvite, randomTransferId, videoPoint, videoSizeMismatch, validGate } from './viewer-core.js';
 import { PROTOCOL_VERSION } from './protocol.js';
 import { DirectInput } from './direct-input.js';
 import { resolveAccess } from './access.js';
 const $ = id => document.getElementById(id);
 const video = $('video'), stage = $('stage'), toolbar = $('toolbar');
-let context = null, invitation = null, hideTimer, noticeTimer, resizeTimer;
+let context = null, invitation = null, hideTimer, noticeTimer, resizeTimer, geometryRepairTimer;
 const INVITE_SESSION_KEY = 'share-my-window-invite';
 const inviteHref = invite => `${location.origin}/#room=${invite.room}&token=${invite.token}`;
 const sameInvite = (a, b) => Boolean(a && b && a.room === b.room && a.token === b.token);
@@ -69,15 +69,40 @@ async function pasteFile(file) {
 }
 const input = new DirectInput({ surface: video, sink: $('keyboard-sink'), send: sendInput, ready, pasteFile, notice,
   point: e => videoPoint(e.clientX, e.clientY, video.getBoundingClientRect(), video.videoWidth, video.videoHeight) });
-function sendSize(force = false) {
+function sendSize(force = false, repair = false) {
   if (!ready()) return;
   const rect = stage.getBoundingClientRect();
   const scale = Math.min(1, 8192 / Math.max(rect.width, rect.height));
-  const size = { kind: 'resize', width: Math.max(16, Math.round(rect.width * scale)), height: Math.max(16, Math.round(rect.height * scale)), dpr: Math.max(.5, Math.min(4, devicePixelRatio || 1)) };
-  const stamp = JSON.stringify(size);
+  const size = { kind: 'resize', width: Math.max(16, Math.round(rect.width * scale)), height: Math.max(16, Math.round(rect.height * scale)), dpr: Math.max(.5, Math.min(4, devicePixelRatio || 1)), ...(repair ? { repair: true } : {}) };
+  const stamp = JSON.stringify({ kind: 'resize', width: size.width, height: size.height, dpr: size.dpr });
   const acknowledged = context.viewport && ['width', 'height', 'dpr'].every(k => Math.abs(context.viewport[k] - size[k]) < .001);
   if (!force && context.lastSize === stamp && (acknowledged || Date.now() - context.sizeSentAt < 2000)) return;
+  if (!repair && context.lastSize !== stamp) {
+    context.geometryRepairs = 0;
+    context.geometryRepairFailed = false;
+  }
   if (sendInput(size)) { context.lastSize = stamp; context.sizeSentAt = Date.now(); }
+}
+function repairGeometry() {
+  if (!context || context.ended) return;
+  if (!videoSizeMismatch(context.viewport, video.videoWidth, video.videoHeight)) {
+    context.geometryRepairs = 0;
+    context.geometryRepairFailed = false;
+    return;
+  }
+  if (context.geometryRepairFailed) return;
+  context.geometryRepairs = (context.geometryRepairs || 0) + 1;
+  if (context.geometryRepairs > 3) {
+    context.geometryRepairFailed = true;
+    notice('视频比例与页面不一致，请重新打开分享链接。');
+    return;
+  }
+  context.lastSize = '';
+  sendSize(true, true);
+}
+function scheduleGeometryRepair() {
+  clearTimeout(geometryRepairTimer);
+  geometryRepairTimer = setTimeout(repairGeometry, 700);
 }
 function signal(s, message) {
   if (s !== context || s.ended || s.ws?.readyState !== WebSocket.OPEN) throw new Error('连接已断开。');
@@ -86,7 +111,7 @@ function signal(s, message) {
 function finish(s, reason) {
   if (!s || s.ended) return;
   input.release(); s.ended = true;
-  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearTimeout(s.videoTimer); clearInterval(s.ping); clearInterval(s.displayPoll);
+  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearTimeout(s.videoTimer); clearInterval(s.ping); clearInterval(s.displayPoll); clearTimeout(geometryRepairTimer);
   s.channel?.close(); s.clipboard?.close(); s.pc?.close();
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
   s.ws?.close();
@@ -130,7 +155,7 @@ async function makePeer(s, offer) {
           if (message.generation !== s.gate.generation) s.seq = 0;
           s.gate = message; sendSize(true); input.focus();
         } else if (message.type === 'surface') input.feedback(message);
-        else if (message.type === 'viewport') { s.viewport = message; updateDimensions(); }
+        else if (message.type === 'viewport') { s.viewport = message; updateDimensions(); scheduleGeometryRepair(); }
         else if (message.type === 'notice') notice(String(message.text || ''));
         else if (message.type === 'dialog') {
           input.release(); $('dialog-message').textContent = message.message;
@@ -183,7 +208,7 @@ function connect(invite) {
         if (Date.now() - s.lastPong > 45000) { finish(s, '服务已断开。'); return; }
         try { signal(s, { type: 'ping' }); } catch { finish(s, '服务已断开。'); }
       }, 20000);
-      s.displayPoll = setInterval(() => sendSize(), 1000);
+      s.displayPoll = setInterval(() => { sendSize(); scheduleGeometryRepair(); }, 1000);
     };
     s.ws.onmessage = event => {
       try { const message = JSON.parse(event.data); s.chain = s.chain.then(() => receive(s, message)).catch(e => finish(s, e.message)); }
@@ -226,7 +251,7 @@ video.addEventListener('loadeddata', () => {
   if (context?.videoTimer) { clearTimeout(context.videoTimer); context.videoTimer = null; }
   $('placeholder').hidden = true; showToolbar(); updateDimensions();
 });
-video.addEventListener('resize', updateDimensions);
+video.addEventListener('resize', () => { updateDimensions(); scheduleGeometryRepair(); });
 video.addEventListener('click', () => { if (video.paused) void video.play().catch(() => {}); });
 window.addEventListener('pagehide', () => { accessController?.abort(); finish(context, '接收页面已关闭。'); });
 window.addEventListener('hashchange', () => {

@@ -58,7 +58,7 @@ export class PageController {
     this.viewport = { width: v.clientWidth, height: v.clientHeight };
     this.metricsAt = performance.now(); return this.viewport;
   }
-  async fit(input, force = false) {
+  async fit(input, force = false, repair = false) {
     if (!force && this.resize && ['width', 'height', 'dpr'].every(k => this.resize[k] === input[k])) return;
     const metrics = deviceMetrics(input);
     await this.send('Emulation.setDeviceMetricsOverride', metrics);
@@ -66,13 +66,14 @@ export class PageController {
     this.viewport = { width: metrics.width, height: metrics.height };
     this.metricsAt = performance.now();
     await this.emit({ type: 'viewport', width: metrics.width, height: metrics.height, dpr: metrics.deviceScaleFactor,
-      pixelWidth: Math.round(metrics.width * metrics.deviceScaleFactor), pixelHeight: Math.round(metrics.height * metrics.deviceScaleFactor) });
+      pixelWidth: Math.round(metrics.width * metrics.deviceScaleFactor), pixelHeight: Math.round(metrics.height * metrics.deviceScaleFactor),
+      ...(repair ? { repair: true } : {}) });
     this.resize = { width: input.width, height: input.height, dpr: input.dpr };
   }
   async dispatch(input) {
     if (this.closed || !this.alive()) return;
     if (input.kind === 'release') return this.release();
-    if (input.kind === 'resize') return this.fit(input);
+    if (input.kind === 'resize') return this.fit(input, input.repair === true, input.repair === true);
     if (input.kind === 'cut') {
       const surface = await this.surface(true);
       if (surface?.selection) {

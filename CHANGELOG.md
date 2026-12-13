@@ -10,6 +10,7 @@
 - Bound managed assignment and command history, avoid persisting host heartbeats on every poll, and expire stuck release operations.
 - Restrict no-auth debugging to loopback, expire local management codes, bound management request bodies, and allow PATCH in the CORS contract.
 - Add a timeout for the first managed screencast frame and clean up deleted managed browser processes and runtime state.
+- Acknowledge managed capture geometry immediately, detect transposed video frames at the receiver, and retry same-size tab capture a limited number of times.
 - Record independent server and extension versions in build metadata and verify them during source checks and packaging.
 
 
