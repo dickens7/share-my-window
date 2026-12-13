@@ -182,6 +182,7 @@ async function resizeCapture(s, payload) {
     const width = payload.pixelWidth, height = payload.pixelHeight;
     if (s.source === 'debugger') {
       s.expectedCaptureSize = { width, height };
+      sendFeedback(s, { ...payload, captureWidth: width, captureHeight: height });
       return;
     }
     const track = s.media?.getVideoTracks()[0];

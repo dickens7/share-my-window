@@ -91,6 +91,15 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     await rpc('stop');assert.ok(tracks.every(t=>t.readyState==='ended'));
     assert.equal((await rpc('capture',{source:'debugger',width:640,height:480,degradationPreference:'balanced'})).ok,true);
     assert.equal(canvases.at(-1).width,640);
+    assert.equal((await rpc('connect',{server:'http://192.168.1.20:18787',room:{room:'d'.repeat(64),hostToken:'e'.repeat(64),expiresAt:0}})).ok,true);
+    socket.onmessage({data:JSON.stringify({type:'pending'})}); await delay(5);
+    socket.onmessage({data:JSON.stringify({type:'approved'})}); await delay(5);
+    const managedControl = channels.filter(c=>c.label==='control').at(-1);
+    managedControl.readyState='open'; managedControl.onopen();
+    const managedViewport = {type:'viewport',width:1280,height:720,dpr:1,pixelWidth:1280,pixelHeight:720};
+    await rpc('resize',{payload:managedViewport});
+    assert.ok(sent.some(m=>m.type==='viewport'&&m.captureWidth===1280&&m.captureHeight===720),
+      'debugger captures must acknowledge the negotiated physical size');
     assert.equal((await rpc('frame',{data:'aGVsbG8='})).ok,true);
     assert.equal(requestedFrames,1);
     assert.equal(canvases.at(-1).width,1);
