@@ -162,20 +162,40 @@ async fn browser_session_command(
     Err("浏览器调试连接已关闭".into())
 }
 
+async fn create_extensions_target(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    id: u64,
+) -> Result<String, String> {
+    let target = match browser_command(
+        socket,
+        id,
+        "Target.createTarget",
+        json!({"url":"chrome://extensions/","hidden":true,"background":true}),
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(_) => {
+            browser_command(
+                socket,
+                id + 1000,
+                "Target.createTarget",
+                json!({"url":"chrome://extensions/","background":true}),
+            )
+            .await?
+        }
+    };
+    target["targetId"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "无法初始化浏览器扩展设置".into())
+}
+
 async fn enable_managed_extension(
     socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
     extension_id: &str,
 ) -> Result<(), String> {
-    let target = browser_command(
-        socket,
-        10,
-        "Target.createTarget",
-        json!({"url":"chrome://extensions/","hidden":true,"background":true}),
-    )
-    .await?;
-    let target_id = target["targetId"]
-        .as_str()
-        .ok_or("无法初始化浏览器扩展设置")?;
+    let target_id = create_extensions_target(socket, 10).await?;
     let attached = browser_command(
         socket,
         11,
@@ -206,6 +226,13 @@ async fn enable_managed_extension(
         )
         .await?;
         if result.get("exceptionDetails").is_some() {
+            let _ = browser_command(
+                socket,
+                42,
+                "Target.closeTarget",
+                json!({"targetId":target_id}),
+            )
+            .await;
             return Err("浏览器拒绝启用托管扩展，请检查浏览器管理策略".into());
         }
         if result["result"]["value"] == true {
@@ -220,6 +247,13 @@ async fn enable_managed_extension(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let _ = browser_command(
+        socket,
+        42,
+        "Target.closeTarget",
+        json!({"targetId":target_id}),
+    )
+    .await;
     Err("浏览器扩展设置未就绪".into())
 }
 
@@ -269,26 +303,39 @@ pub(crate) async fn enable_persistent_extension_at(
         serde_json::to_string(&host_permissions).unwrap(),
         serde_json::to_string(version).unwrap(),
     );
-    let target = browser_command(
-        &mut socket,
-        10,
-        "Target.createTarget",
-        json!({"url":"chrome://extensions/","hidden":true,"background":true}),
-    )
-    .await?;
-    let target_id = target["targetId"]
-        .as_str()
-        .ok_or("无法初始化浏览器扩展设置")?;
+    let target_id = create_extensions_target(&mut socket, 10).await?;
     let attached = browser_command(
         &mut socket,
         11,
         "Target.attachToTarget",
         json!({"targetId":target_id,"flatten":true}),
     )
-    .await?;
-    let session_id = attached["sessionId"]
-        .as_str()
-        .ok_or("无法连接浏览器扩展设置")?;
+    .await;
+    let session_id = match attached {
+        Ok(value) => match value["sessionId"].as_str() {
+            Some(id) => id.to_owned(),
+            None => {
+                let _ = browser_command(
+                    &mut socket,
+                    16,
+                    "Target.closeTarget",
+                    json!({"targetId":target_id}),
+                )
+                .await;
+                return Err("无法连接浏览器扩展设置".into());
+            }
+        },
+        Err(error) => {
+            let _ = browser_command(
+                &mut socket,
+                16,
+                "Target.closeTarget",
+                json!({"targetId":target_id}),
+            )
+            .await;
+            return Err(error);
+        }
+    };
     let result = browser_session_command(
         &mut socket,
         12,
@@ -299,45 +346,116 @@ pub(crate) async fn enable_persistent_extension_at(
             "awaitPromise": true,
             "userGesture": true
         }),
-        Some(session_id),
+        Some(&session_id),
     )
-    .await?;
+    .await;
+    let result = match result {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = browser_command(
+                &mut socket,
+                16,
+                "Target.closeTarget",
+                json!({"targetId":target_id}),
+            )
+            .await;
+            return Err(error);
+        }
+    };
     let mut value = result["result"]["value"].clone();
     if value["found"] == true && value["stale"] == true {
-        browser_command(
+        if browser_command(
             &mut socket,
             13,
             "Extensions.uninstall",
             json!({"id":value["id"]}),
         )
         .await
-        .map_err(|_| "浏览器无法更新托管扩展，请重试")?;
+        .is_err()
+        {
+            let _ = browser_command(
+                &mut socket,
+                16,
+                "Target.closeTarget",
+                json!({"targetId":target_id}),
+            )
+            .await;
+            return Err("浏览器无法更新托管扩展，请重试".into());
+        }
         value = json!({"found":false});
     }
     if value["found"] != true {
         // A profile that was already running before registration has no way to
         // see the persistent database change. Load that copy into the running
         // browser so the user does not have to close and reopen the profile.
-        let loaded = browser_command(
+        let loaded = match browser_command(
             &mut socket,
             14,
             "Extensions.loadUnpacked",
             json!({"path":extension.to_string_lossy()}),
         )
-        .await?;
-        let extension_id = loaded["id"].as_str().ok_or("浏览器未能加载托管扩展")?;
+        .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = browser_command(
+                    &mut socket,
+                    16,
+                    "Target.closeTarget",
+                    json!({"targetId":target_id}),
+                )
+                .await;
+                return Err(error);
+            }
+        };
+        let Some(extension_id) = loaded["id"].as_str() else {
+            let _ = browser_command(
+                &mut socket,
+                16,
+                "Target.closeTarget",
+                json!({"targetId":target_id}),
+            )
+            .await;
+            return Err("浏览器未能加载托管扩展".into());
+        };
         let loaded_state =
-            browser_command(&mut socket, 15, "Extensions.getExtensions", json!({})).await?;
+            match browser_command(&mut socket, 15, "Extensions.getExtensions", json!({})).await {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = browser_command(
+                        &mut socket,
+                        16,
+                        "Target.closeTarget",
+                        json!({"targetId":target_id}),
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
         let enabled = loaded_state["extensions"].as_array().is_some_and(|items| {
             items
                 .iter()
                 .any(|item| item["id"] == extension_id && item["enabled"] == true)
         });
-        if !enabled {
-            enable_managed_extension(&mut socket, extension_id).await?;
+        if !enabled && let Err(error) = enable_managed_extension(&mut socket, extension_id).await {
+            let _ = browser_command(
+                &mut socket,
+                16,
+                "Target.closeTarget",
+                json!({"targetId":target_id}),
+            )
+            .await;
+            return Err(error);
         }
         value = json!({"found":true,"enabled":true});
     } else if value["enabled"] != true {
+        let _ = browser_command(
+            &mut socket,
+            16,
+            "Target.closeTarget",
+            json!({"targetId":target_id}),
+        )
+        .await;
         return Err("托管扩展已安装，但浏览器拒绝启用".into());
     }
     let _ = browser_command(
@@ -561,6 +679,55 @@ mod tests {
             server.await.unwrap();
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn create_extensions_target_falls_back_when_hidden_targets_are_rejected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let first: Value =
+                serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            assert_eq!(first["method"], "Target.createTarget");
+            assert_eq!(first["params"]["hidden"], true);
+            socket
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    json!({"id": first["id"], "error": {"code": -32602, "message": "Hidden target can be created only when remote debugging is enabled"}})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            let second: Value =
+                serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            assert_eq!(second["method"], "Target.createTarget");
+            assert!(second["params"].get("hidden").is_none());
+            assert_eq!(second["params"]["background"], true);
+            socket
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    json!({"id": second["id"], "result": {"targetId": "bg-ext-target"}})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+        });
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let (mut socket, _) = tokio_tungstenite::client_async(
+            format!("ws://127.0.0.1:{port}/devtools/browser"),
+            stream,
+        )
+        .await
+        .unwrap();
+        let target_id = create_extensions_target(&mut socket, 10).await.unwrap();
+        assert_eq!(target_id, "bg-ext-target");
+        server.await.unwrap();
     }
 
     #[test]
