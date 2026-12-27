@@ -310,4 +310,27 @@ test('force delete and bulk cleanup cover browsers, websites, users and grants s
   const finalState = await ok('/api/manage/state');
   assert.equal(finalState.hosts.some(h => h.id === h1.id), false);
   assert.equal(finalState.resources.some(r => r.id === sActive.id), false);
+  assert.equal(finalState.assignments.some(a => a.hostId === h1.id), false, 'deleting a browser must remove its assignment logs');
+
+  // Single terminal assignment delete and status-filtered history pruning
+  const h2 = await ok('/api/manage/hosts', { name: 'Log Host' });
+  const u4 = await ok('/api/manage/users', { name: 'Log User' });
+  const sLog = await ok(`/api/manage/browsers/${h2.id}/sites`, { name: 'Log Site', url: origin + '/test-page?log=1', capacity: 2 });
+  const gLog = await ok('/api/manage/grants', { userId: u4.id, browserId: h2.id, siteId: sLog.id });
+  await ok('/api/manage/hosts/poll', null, { token: h2.token });
+  const aFail = await ok(openPath(gLog.accessUrl), {}, { token: null });
+  const cFail = (await ok('/api/manage/hosts/poll', null, { token: h2.token })).commands.find(c => c.assignmentId === aFail.assignmentId && c.type === 'create');
+  assert.equal((await request(`/api/manage/assignments/${aFail.assignmentId}`, null, { method: 'DELETE' })).status, 409, 'active assignment cannot be deleted directly');
+  await ok('/api/manage/hosts/result', { commandId: cFail.id, assignmentId: aFail.assignmentId, status: 'failed', error: 'demo fail' }, { token: h2.token });
+  const cRel = (await ok('/api/manage/hosts/poll', null, { token: h2.token })).commands.find(c => c.assignmentId === aFail.assignmentId && c.type === 'release');
+  if (cRel) await ok('/api/manage/hosts/result', { commandId: cRel.id, assignmentId: aFail.assignmentId, ok: true, status: 'released' }, { token: h2.token });
+  const aFail2 = await ok(openPath(gLog.accessUrl), {}, { token: null });
+  const cFail2 = (await ok('/api/manage/hosts/poll', null, { token: h2.token })).commands.find(c => c.assignmentId === aFail2.assignmentId && c.type === 'create');
+  await ok('/api/manage/hosts/result', { commandId: cFail2.id, assignmentId: aFail2.assignmentId, status: 'failed', error: 'demo fail 2' }, { token: h2.token });
+  const cRel2 = (await ok('/api/manage/hosts/poll', null, { token: h2.token })).commands.find(c => c.assignmentId === aFail2.assignmentId && c.type === 'release');
+  if (cRel2) await ok('/api/manage/hosts/result', { commandId: cRel2.id, assignmentId: aFail2.assignmentId, ok: true, status: 'released' }, { token: h2.token });
+  assert.equal((await request(`/api/manage/assignments/${aFail.assignmentId}`, null, { method: 'DELETE' })).status, 204);
+  const prunedFailed = await ok('/api/manage/assignments/prune', { status: 'failed' });
+  assert.ok(prunedFailed.removed >= 1);
+  assert.equal((await ok('/api/manage/state')).assignments.some(a => a.id === aFail2.assignmentId), false);
 });

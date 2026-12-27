@@ -195,29 +195,45 @@
 
           <section id="tab-sessions" class="tab-panel" hidden>
             <section class="card section-card">
-              <div class="section-heading">
+              <div class="section-heading compact">
                 <div>
-                  <h2>实时会话监控台</h2>
-                  <p class="muted">集中查看正在运行的会话、异常报错与历史记录，支持定位窗口、关闭或一键重开。</p>
+                  <h2>当前运行中会话</h2>
+                  <p class="muted">正在使用或启动中的托管窗口；支持定位窗口、直接打开或关闭会话。</p>
                 </div>
                 <div class="toolbar-actions">
-                  <button type="button" id="release-all-sessions" class="button danger small">关闭全部运行中</button>
-                  <button type="button" id="prune-history-sessions" class="button quiet small">清理已结束记录</button>
+                  <span id="active-session-count" class="count-chip">0 个运行中</span>
+                  <button type="button" id="release-all-sessions" class="button danger small" disabled>关闭全部运行中</button>
+                </div>
+              </div>
+              <div id="active-sessions-list" class="assignment-list"></div>
+            </section>
+
+            <section class="card section-card">
+              <div class="section-heading compact">
+                <div>
+                  <h2>历史日志</h2>
+                  <p class="muted">已关闭和历史失败记录默认折叠为紧凑列表（每次显示 20 条）；删除浏览器、网址或用户时会自动清理关联日志。</p>
+                </div>
+                <div class="toolbar-actions">
+                  <button type="button" id="prune-failed-sessions" class="button quiet small" disabled>清空失败记录</button>
+                  <button type="button" id="prune-history-sessions" class="button danger small" disabled>清空全部历史</button>
                 </div>
               </div>
               <div class="filter-bar">
-                <div class="filter-pills" role="group" aria-label="会话状态筛选">
-                  <button type="button" class="pill selected" data-session-filter="all">全部 <span id="session-count-all">0</span></button>
-                  <button type="button" class="pill" data-session-filter="active">运行中 <span id="session-count-active">0</span></button>
-                  <button type="button" class="pill" data-session-filter="issues">异常 / 失败 <span id="session-count-issues">0</span></button>
-                  <button type="button" class="pill" data-session-filter="history">已关闭 <span id="session-count-history">0</span></button>
+                <div class="filter-pills" role="group" aria-label="历史状态筛选">
+                  <button type="button" class="pill selected" data-session-filter="all">全部历史 <span id="session-count-all">0</span></button>
+                  <button type="button" class="pill" data-session-filter="failed">失败 <span id="session-count-failed">0</span></button>
+                  <button type="button" class="pill" data-session-filter="released">已关闭 <span id="session-count-released">0</span></button>
                 </div>
                 <div class="filter-right">
-                  <input id="session-search" type="search" placeholder="搜索用户、浏览器、网址或报错…" aria-label="搜索会话">
+                  <input id="session-search" type="search" placeholder="搜索用户、浏览器、网址或报错…" aria-label="搜索历史日志">
                   <span id="assignment-count" class="count-chip">0 条</span>
                 </div>
               </div>
-              <div id="assignments-list" class="assignment-list"></div>
+              <div id="assignments-list" class="history-table"></div>
+              <div id="history-more-wrap" class="history-more-wrap" hidden>
+                <button type="button" id="history-load-more" class="button quiet small">显示更多</button>
+              </div>
             </section>
           </section>
 

@@ -12,7 +12,8 @@
     released: '已关闭',
   };
   const activeStatuses = ['queued', 'starting', 'ready', 'attention', 'releasing', 'orphaned'];
-  const issueStatuses = ['attention', 'failed'];
+  const liveAlertStatuses = ['attention'];
+  const HISTORY_PAGE_SIZE = 20;
   const tabMeta = {
     browsers: { overline: 'BROWSERS & SITES', title: '浏览器与网址' },
     sessions: { overline: 'LIVE SESSIONS', title: '实时会话监控' },
@@ -34,6 +35,7 @@
     antScope: 'all',
     discoverTab: 'ant',
     sessionFilter: 'all',
+    historyLimit: HISTORY_PAGE_SIZE,
     assignMode: 'single',
     grantGroup: 'flat',
     batchUsers: new Set(),
@@ -445,21 +447,21 @@
     const enabledSites = data.resources.filter(r => r.enabled !== false).length;
     const grantCount = data.resources.reduce((n, r) => n + (r.accessLinks?.length || 0), 0);
     const activeCount = data.assignments.filter(a => activeStatuses.includes(a.status)).length;
-    const issueCount = data.assignments.filter(a => issueStatuses.includes(a.status)).length;
+    const attentionCount = data.assignments.filter(a => liveAlertStatuses.includes(a.status)).length;
 
     $('#metric-browsers').textContent = data.hosts.length;
     $('#metric-online').textContent = `${onlineHosts} 运行中`;
     $('#metric-active').textContent = activeCount;
-    $('#metric-issues').textContent = `${issueCount} 异常`;
-    $('#metric-issues').className = issueCount > 0 ? 'alert' : 'muted';
+    $('#metric-issues').textContent = attentionCount > 0 ? `${attentionCount} 等待重试` : '状态正常';
+    $('#metric-issues').className = attentionCount > 0 ? 'alert' : 'muted';
     $('#metric-sites').textContent = data.resources.length;
     $('#metric-enabled-sites').textContent = `${enabledSites} 启用`;
     $('#metric-grants').textContent = grantCount;
     $('#metric-users-mini').textContent = `${data.users.length} 位用户`;
 
     $('#badge-browsers').textContent = data.hosts.length;
-    $('#badge-sessions').textContent = issueCount > 0 ? `${activeCount} · ${issueCount}!` : String(activeCount);
-    $('#badge-sessions').className = issueCount > 0 ? 'nav-badge has-issues' : 'nav-badge';
+    $('#badge-sessions').textContent = attentionCount > 0 ? `${activeCount} · ${attentionCount}!` : String(activeCount);
+    $('#badge-sessions').className = attentionCount > 0 ? 'nav-badge has-issues' : 'nav-badge';
     $('#badge-grants').textContent = grantCount;
     $('#badge-users').textContent = data.users.length;
 
@@ -1098,89 +1100,146 @@
     }
   }
 
-  function renderSessions(list, admin) {
-    list.replaceChildren();
-    const all = [...(state.data.assignments || [])].reverse();
-    let sessions = all;
+  function makeActiveSessionCard(session, admin) {
+    const site = state.data.resources.find(s => s.id === session.resourceId);
+    const user = state.data.users?.find(u => u.id === session.userId);
+    const browser = state.data.hosts?.find(h => h.id === session.hostId);
+    const isIssue = liveAlertStatuses.includes(session.status);
+    const row = node('article', undefined, 'assignment ' + (isIssue ? 'is-issue' : 'is-active'));
+    const main = node('div', undefined, 'assignment-main');
+    const titleRow = node('div', undefined, 'assignment-title');
+    titleRow.append(
+      node('strong', `${admin ? (user?.name || '用户') + ' · ' : ''}${site?.name || '已删除网址'}`),
+      node('span', labels[session.status] || session.status, 'status ' + session.status),
+    );
+    main.append(
+      titleRow,
+      node('small', `${browser?.name || site?.hostName || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'muted'),
+    );
+    const controls = node('div', undefined, 'form-actions');
+    const url = session.accessUrl || site?.accessUrl || site?.accessLinks?.find(l => l.userId === session.userId)?.url;
     if (admin) {
-      const activeList = all.filter(a => activeStatuses.includes(a.status));
-      const issueList = all.filter(a => issueStatuses.includes(a.status));
-      const historyList = all.filter(a => a.status === 'released');
-      $('#session-count-all').textContent = all.length;
-      $('#session-count-active').textContent = activeList.length;
-      $('#session-count-issues').textContent = issueList.length;
-      $('#session-count-history').textContent = historyList.length;
-      $('#release-all-sessions').disabled = activeList.length === 0;
-      $('#prune-history-sessions').disabled = all.every(a => activeStatuses.includes(a.status));
+      controls.append(button('定位窗口', () => action('focus:' + session.id,
+        () => post('/api/manage/assignments/' + session.id + '/focus', {}),
+        '已发送定位窗口请求。'), 'button quiet small'));
+    }
+    if (url) {
+      const a = node('a', '打开', 'button quiet small');
+      a.href = url; a.target = '_blank'; a.rel = 'noopener';
+      controls.append(a);
+    }
+    controls.append(button('关闭会话', () => action('session:' + session.id,
+      () => post('/api/manage/assignments/' + session.id + '/release', {}),
+      '会话正在关闭，用户的访问链接仍可继续使用。'), 'button small danger'));
+    row.append(main, controls);
+    if (session.error) {
+      row.append(node('small', session.error.replaceAll('资源', '网址').replaceAll('主机', '浏览器'), 'assignment-error'));
+    }
+    return row;
+  }
 
-      const query = ($('#session-search')?.value || '').trim().toLowerCase();
-      sessions = all.filter(session => {
-        if (state.sessionFilter === 'active' && !activeStatuses.includes(session.status)) return false;
-        if (state.sessionFilter === 'issues' && !issueStatuses.includes(session.status)) return false;
-        if (state.sessionFilter === 'history' && session.status !== 'released') return false;
-        if (query) {
-          const site = state.data.resources.find(s => s.id === session.resourceId);
-          const user = state.data.users?.find(u => u.id === session.userId);
-          const browser = state.data.hosts?.find(h => h.id === session.hostId);
-          const hay = [user?.name, browser?.name, site?.name, site?.url, session.status, labels[session.status], session.error].join(' ').toLowerCase();
-          if (!hay.includes(query)) return false;
+  function renderSessions(list, admin) {
+    const all = [...(state.data.assignments || [])].reverse();
+    if (!admin) {
+      list.replaceChildren();
+      for (const session of all.slice(0, 30)) {
+        if (activeStatuses.includes(session.status)) {
+          list.append(makeActiveSessionCard(session, false));
+          continue;
         }
-        return true;
-      });
-      $('#assignment-count').textContent = `${sessions.length} 条`;
+        const site = state.data.resources.find(s => s.id === session.resourceId);
+        const row = node('article', undefined, 'assignment');
+        const main = node('div', undefined, 'assignment-main');
+        const titleRow = node('div', undefined, 'assignment-title');
+        titleRow.append(
+          node('strong', site?.name || '已删除网址'),
+          node('span', labels[session.status] || session.status, 'status ' + session.status),
+        );
+        main.append(titleRow, node('small', `${site?.hostName || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'muted'));
+        const controls = node('div', undefined, 'form-actions');
+        if (site && site.enabled !== false) {
+          controls.append(button('重新打开', () => action('reopen:' + session.id,
+            () => post('/api/manage/assignments/' + session.id + '/reopen', {}),
+            '已触发重新打开会话。'), 'button small'));
+        }
+        row.append(main, controls);
+        if (session.error) row.append(node('small', session.error.replaceAll('资源', '网址').replaceAll('主机', '浏览器'), 'assignment-error'));
+        list.append(row);
+      }
+      if (!list.firstChild) list.append(node('p', '尚无会话记录。', 'empty'));
+      return;
     }
 
-    for (const session of sessions) {
+    const activeList = all.filter(a => activeStatuses.includes(a.status));
+    const historyAll = all.filter(a => !activeStatuses.includes(a.status));
+    const failedList = historyAll.filter(a => a.status === 'failed');
+    const releasedList = historyAll.filter(a => a.status === 'released');
+
+    const activeContainer = $('#active-sessions-list');
+    activeContainer.replaceChildren();
+    $('#active-session-count').textContent = `${activeList.length} 个运行中`;
+    $('#release-all-sessions').disabled = activeList.length === 0;
+    for (const session of activeList) activeContainer.append(makeActiveSessionCard(session, true));
+    if (!activeList.length) activeContainer.append(node('p', '当前没有运行中的会话。', 'empty'));
+
+    $('#session-count-all').textContent = historyAll.length;
+    $('#session-count-failed').textContent = failedList.length;
+    $('#session-count-released').textContent = releasedList.length;
+    $('#prune-failed-sessions').disabled = failedList.length === 0;
+    $('#prune-history-sessions').disabled = historyAll.length === 0;
+
+    const query = ($('#session-search')?.value || '').trim().toLowerCase();
+    const filteredHistory = historyAll.filter(session => {
+      if (state.sessionFilter === 'failed' && session.status !== 'failed') return false;
+      if (state.sessionFilter === 'released' && session.status !== 'released') return false;
+      if (query) {
+        const site = state.data.resources.find(s => s.id === session.resourceId);
+        const user = state.data.users?.find(u => u.id === session.userId);
+        const browser = state.data.hosts?.find(h => h.id === session.hostId);
+        const hay = [user?.name, browser?.name, site?.name, site?.url, session.status, labels[session.status], session.error].join(' ').toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    $('#assignment-count').textContent = `${filteredHistory.length} 条`;
+    list.replaceChildren();
+    const visible = filteredHistory.slice(0, state.historyLimit);
+    for (const session of visible) {
       const site = state.data.resources.find(s => s.id === session.resourceId);
       const user = state.data.users?.find(u => u.id === session.userId);
       const browser = state.data.hosts?.find(h => h.id === session.hostId);
-      const isActive = activeStatuses.includes(session.status);
-      const isIssue = issueStatuses.includes(session.status);
-      const row = node('article', undefined, 'assignment' + (isIssue ? ' is-issue' : isActive ? ' is-active' : ''));
-      const main = node('div', undefined, 'assignment-main');
-      const titleRow = node('div', undefined, 'assignment-title');
-      titleRow.append(
-        node('strong', `${admin ? (user?.name || '用户') + ' · ' : ''}${site?.name || '已删除网址'}`),
+      const row = node('div', undefined, 'history-row' + (session.status === 'failed' ? ' is-failed' : ''));
+      const meta = node('div', undefined, 'history-meta');
+      meta.append(
         node('span', labels[session.status] || session.status, 'status ' + session.status),
+        node('strong', `${user?.name || '用户'} · ${site?.name || '已删除网址'}`),
+        node('span', `${browser?.name || site?.hostName || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'history-sub'),
       );
-      main.append(
-        titleRow,
-        node('small', `${browser?.name || site?.hostName || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'muted'),
-      );
-
       const controls = node('div', undefined, 'form-actions');
-      const url = session.accessUrl || site?.accessUrl || site?.accessLinks?.find(l => l.userId === session.userId)?.url;
-      if (isActive && admin) {
-        controls.append(button('定位窗口', () => action('focus:' + session.id,
-          () => post('/api/manage/assignments/' + session.id + '/focus', {}),
-          '已发送定位窗口请求。'), 'button quiet small'));
-      }
-      if (url) {
-        const a = node('a', '打开', 'button quiet small');
-        a.href = url;
-        a.target = '_blank';
-        a.rel = 'noopener';
-        controls.append(a);
-      }
-      if (isActive) {
-        controls.append(button('关闭会话', () => action('session:' + session.id,
-          () => post('/api/manage/assignments/' + session.id + '/release', {}),
-          '会话正在关闭，用户的访问链接仍可继续使用。'), 'button small danger'));
-      } else if (site && site.enabled !== false) {
-        controls.append(button('重新打开', () => action('reopen:' + session.id,
+      if (site && site.enabled !== false) {
+        controls.append(button('重开', () => action('reopen:' + session.id,
           () => post('/api/manage/assignments/' + session.id + '/reopen', {}),
-          '已触发重新打开会话。'), 'button small'));
+          '已触发重新打开会话。'), 'button quiet small'));
       }
-
-      row.append(main, controls);
+      controls.append(button('移除', () => action('del-assignment:' + session.id,
+        () => api('/api/manage/assignments/' + session.id, { method: 'DELETE' }),
+        '已移除该条日志。'), 'button quiet small'));
+      row.append(meta, controls);
       if (session.error) {
-        row.append(node('small', session.error.replaceAll('资源', '网址').replaceAll('主机', '浏览器'), 'assignment-error'));
+        row.append(node('div', session.error.replaceAll('资源', '网址').replaceAll('主机', '浏览器'), 'history-err'));
       }
       list.append(row);
     }
 
-    if (!list.firstChild) {
-      list.append(node('p', admin ? '当前筛选下没有会话记录。' : '尚无会话记录。', 'empty'));
+    if (!visible.length) {
+      list.append(node('p', historyAll.length ? '当前筛选下没有匹配的历史日志。' : '暂无历史日志，一切很干净。', 'empty'));
+    }
+    const remaining = filteredHistory.length - visible.length;
+    const moreWrap = $('#history-more-wrap');
+    moreWrap.hidden = remaining <= 0;
+    if (remaining > 0) {
+      $('#history-load-more').textContent = `显示更多（剩余 ${remaining} 条）`;
     }
   }
 
@@ -1454,10 +1513,15 @@
   document.querySelectorAll('[data-session-filter]').forEach(el => {
     el.onclick = () => {
       state.sessionFilter = el.dataset.sessionFilter;
+      state.historyLimit = HISTORY_PAGE_SIZE;
       document.querySelectorAll('[data-session-filter]').forEach(b => b.classList.toggle('selected', b === el));
       if (state.data) renderSessions($('#assignments-list'), true);
     };
   });
+  $('#history-load-more').onclick = () => {
+    state.historyLimit += HISTORY_PAGE_SIZE;
+    if (state.data) renderSessions($('#assignments-list'), true);
+  };
   document.querySelectorAll('[data-grant-group]').forEach(el => {
     el.onclick = () => {
       state.grantGroup = el.dataset.grantGroup;
@@ -1471,7 +1535,10 @@
 
   $('#browser-filter').addEventListener('input', () => { if (state.data) renderBrowsers(); });
   $('#ant-filter').addEventListener('input', () => renderAnt());
-  $('#session-search').addEventListener('input', () => { if (state.data) renderSessions($('#assignments-list'), true); });
+  $('#session-search').addEventListener('input', () => {
+    state.historyLimit = HISTORY_PAGE_SIZE;
+    if (state.data) renderSessions($('#assignments-list'), true);
+  });
   $('#grant-filter').addEventListener('input', () => { if (state.data) renderGrants(); });
   $('#grant-user-filter').addEventListener('change', () => { if (state.data) renderGrants(); });
   $('#grant-browser-filter').addEventListener('change', () => { if (state.data) renderGrants(); });
@@ -1533,10 +1600,16 @@
       r => `已提交关闭 ${r?.released || 0} 个运行中会话。`);
   };
 
+  $('#prune-failed-sessions').onclick = () => {
+    if (!confirm('清空所有历史失败日志？正在运行的会话不受影响。')) return;
+    void action('prune-failed', () => post('/api/manage/assignments/prune', { status: 'failed' }),
+      r => `已清空 ${r?.removed || 0} 条失败日志。`);
+  };
+
   $('#prune-history-sessions').onclick = () => {
-    if (!confirm('清理所有已关闭/已失败的历史会话记录？正在运行的会话不受影响。')) return;
-    void action('prune-history', () => post('/api/manage/assignments/prune', {}),
-      r => `已清理 ${r?.removed || 0} 条历史记录。`);
+    if (!confirm('清空所有已关闭与失败的历史日志？正在运行的会话不受影响。')) return;
+    void action('prune-history', () => post('/api/manage/assignments/prune', { status: 'all' }),
+      r => `已清空 ${r?.removed || 0} 条历史日志。`);
   };
 
   $('#login-form').addEventListener('submit', async e => {

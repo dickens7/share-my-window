@@ -1020,6 +1020,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/manage/assignments/prune",
             post(prune_assignment_history).options(preflight),
         )
+        .route(
+            "/api/manage/assignments/{id}",
+            delete(delete_assignment).options(preflight),
+        )
         .route("/api/manage/grants", post(grant).options(preflight))
         .route(
             "/api/manage/grants/batch",
@@ -2001,6 +2005,7 @@ async fn delete_user(
         resource.allowed_user_ids.retain(|user_id| user_id != &id);
     }
     data.access_links.retain(|link| link.user_id != id);
+    data.assignments.retain(|a| a.user_id != id);
     if let Err(error) = store.commit(data) {
         return error;
     }
@@ -2049,6 +2054,7 @@ async fn delete_host(
     data.resources.retain(|resource| resource.host_id != id);
     data.access_links
         .retain(|link| !resource_ids.contains(&link.resource_id));
+    data.assignments.retain(|a| a.host_id != id);
     data.commands.retain(|command| command.host_id != id);
     if let Err(error) = store.commit(data) {
         return error;
@@ -2091,6 +2097,7 @@ async fn delete_resource(
     }
     data.resources.retain(|resource| resource.id != id);
     data.access_links.retain(|link| link.resource_id != id);
+    data.assignments.retain(|a| a.resource_id != id);
     if let Err(error) = store.commit(data) {
         return error;
     }
@@ -2169,6 +2176,8 @@ async fn cleanup_hosts(
     data.resources.retain(|r| !remove_ids.contains(&r.host_id));
     data.access_links
         .retain(|link| !resource_ids.contains(&link.resource_id));
+    data.assignments
+        .retain(|a| !remove_ids.contains(&a.host_id));
     data.commands.retain(|c| !remove_ids.contains(&c.host_id));
     if let Err(error) = store.commit(data) {
         return error;
@@ -2265,6 +2274,8 @@ async fn cleanup_resources(
     data.resources.retain(|r| !remove_ids.contains(&r.id));
     data.access_links
         .retain(|link| !remove_ids.contains(&link.resource_id));
+    data.assignments
+        .retain(|a| !remove_ids.contains(&a.resource_id));
     if let Err(error) = store.commit(data) {
         return error;
     }
@@ -2340,6 +2351,8 @@ async fn cleanup_users(
     }
     data.access_links
         .retain(|link| !remove_ids.contains(&link.user_id));
+    data.assignments
+        .retain(|a| !remove_ids.contains(&a.user_id));
     if let Err(error) = store.commit(data) {
         return error;
     }
@@ -2949,14 +2962,39 @@ async fn release_all_assignments(
     Json(json!({"released": indices.len()})).into_response()
 }
 
-async fn prune_assignment_history(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PruneHistoryRequest {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+async fn prune_assignment_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<PruneHistoryRequest>>,
+) -> Response {
     if !is_admin(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let filter = body.and_then(|Json(req)| req.status);
+    let filter = filter.as_deref().unwrap_or("all");
+    if !matches!(filter, "all" | "failed" | "released") {
+        return problem(StatusCode::BAD_REQUEST, "历史清理筛选无效");
     }
     let mut store = state.management.lock().await;
     let mut data = store.data.clone();
     let before = data.assignments.len();
-    data.assignments.retain(|assignment| !assignment.terminal());
+    data.assignments.retain(|assignment| {
+        if !assignment.terminal() {
+            return true;
+        }
+        match filter {
+            "failed" => assignment.status != "failed",
+            "released" => assignment.status != "released",
+            _ => false,
+        }
+    });
     let active_ids: HashSet<String> = data
         .assignments
         .iter()
@@ -2969,6 +3007,31 @@ async fn prune_assignment_history(State(state): State<AppState>, headers: Header
         return error;
     }
     Json(json!({"removed": removed})).into_response()
+}
+
+async fn delete_assignment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let Some(index) = data.assignments.iter().position(|a| a.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !data.assignments[index].terminal() {
+        return problem(StatusCode::CONFLICT, "会话仍在运行，请先关闭后再移除记录");
+    }
+    data.assignments.remove(index);
+    data.commands
+        .retain(|command| !command.done || command.assignment_id != id);
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn revoke_grant(
@@ -3278,6 +3341,13 @@ async fn result(
     let Some(assignment_index) = data.assignments.iter().position(|assignment| {
         assignment.id == body.assignment_id && assignment.host_id == host_id
     }) else {
+        if data.commands[command_index].kind == "release" {
+            data.commands[command_index].done = true;
+            if let Err(error) = store.commit(data) {
+                return error;
+            }
+            return Json(json!({"ok": true})).into_response();
+        }
         return StatusCode::NOT_FOUND.into_response();
     };
     if body.error.as_ref().is_some_and(|error| error.len() > 1000) {
