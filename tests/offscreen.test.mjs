@@ -4,9 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 test('real offscreen code renews tab capture with exact geometry without reconnecting WebRTC', async () => {
   const saved = Object.getOwnPropertyDescriptor(globalThis,'navigator');
   const globals = {chrome:globalThis.chrome,WebSocket:globalThis.WebSocket,RTCPeerConnection:globalThis.RTCPeerConnection,
+    RTCRtpSender:globalThis.RTCRtpSender,
     document:globalThis.document,createImageBitmap:globalThis.createImageBitmap,fetch:globalThis.fetch,
     MediaStreamTrackGenerator:globalThis.MediaStreamTrackGenerator,MediaStream:globalThis.MediaStream,VideoFrame:globalThis.VideoFrame};
-  let listener,socket,lastPc,encoding,ids=0,replacements=0,connections=0,requestedFrames=0,canvasDraws=0;
+  let listener,socket,lastPc,encoding,preferredCodecs,ids=0,replacements=0,connections=0,requestedFrames=0,canvasDraws=0;
   const notifications=[],messages=[],sent=[],opened=[],tracks=[],channels=[],clipboardPosts=[],canvases=[];
   const id='a'.repeat(32);
   const rpc=(command,extra={})=>new Promise(resolve=>listener({target:'offscreen',sessionId:'session',command,...extra},{id,url:`chrome-extension://${id}/worker.js`},resolve));
@@ -44,9 +45,19 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     send(raw){const m=JSON.parse(raw);messages.push(m);if(m.type==='join')queueMicrotask(()=>this.onmessage({data:JSON.stringify({type:'joined'})}));}
     close(){this.readyState=3;}
   };
+  globalThis.RTCRtpSender = {
+    getCapabilities: kind => kind === 'video' ? { codecs: [
+      { mimeType: 'video/VP8' }, { mimeType: 'video/H264' }, { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' }, { mimeType: 'video/rtx' },
+    ] } : { codecs: [] },
+  };
   globalThis.RTCPeerConnection=class {
-    constructor(){connections++;lastPc=this;}
-    addTrack(){return {getParameters:()=>({encodings:[{}]}),setParameters:async p=>{encoding=p;},replaceTrack:async track=>{assert.equal(track.readyState,'live');replacements++;}};}
+    constructor(){connections++;lastPc=this;this.transceivers=[];}
+    addTrack(){
+      const sender={getParameters:()=>({encodings:[{}]}),setParameters:async p=>{encoding=p;},replaceTrack:async track=>{assert.equal(track.readyState,'live');replacements++;}};
+      this.transceivers.push({sender,setCodecPreferences:codecs=>{preferredCodecs=codecs;}});
+      return sender;
+    }
+    getTransceivers(){return this.transceivers;}
     createDataChannel(label){
       const channel={label,readyState:'connecting',bufferedAmount:0,
         send:data=>{if(label==='control'&&typeof data==='string')sent.push(JSON.parse(data));},
@@ -80,7 +91,8 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     assert.equal(tracks.at(-1).contentHint,'motion');
     assert.equal(encoding.degradationPreference,'maintain-framerate');
     assert.equal(encoding.encodings[0].maxFramerate,60);
-    assert.equal(encoding.encodings[0].maxBitrate,12_000_000);
+    assert.equal(encoding.encodings[0].maxBitrate,14_000_000);
+    assert.equal(preferredCodecs[0].mimeType,'video/H264');
     firstControl.onmessage({data:'{"input":"sample"}'});await delay(5);assert.ok(notifications.some(m=>m.command==='input'));
     firstClipboard.onmessage({data:JSON.stringify({type:'clipboard-start',id:'clip-1',mime:'image/png',size:3})});
     firstClipboard.onmessage({data:new Uint8Array([1,2,3]).buffer});
@@ -111,7 +123,8 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     assert.equal(tracks.at(-1).contentHint,'detail');
     assert.equal(encoding.degradationPreference,'balanced');
     assert.equal(encoding.encodings[0].maxFramerate,30);
-    assert.equal(encoding.encodings[0].maxBitrate,2_500_000);
+    assert.equal(encoding.encodings[0].maxBitrate,4_000_000);
+    assert.equal(preferredCodecs[0].mimeType,'video/VP9');
     assert.ok(notifications.some(m=>m.command==='capture-size'&&m.width===1&&m.height===1));
     // Reconnecting/connecting on a static page must dirty the canvas and push a cached frame
     const drawsBeforeConnect = canvasDraws, framesBeforeConnect = requestedFrames;

@@ -132,7 +132,7 @@ test('managed screencast uses bounded JPEG and drops superseded frames while coa
   const managedCapture = events.slice(beforeEvents).find(e => e.command === 'capture');
   assert.equal(managedCapture.degradationPreference, 'balanced', 'managed sessions must default to balanced degradation');
   const screencastStart = commands.slice(beforeCommands).find(([m]) => m === 'Page.startScreencast');
-  assert.deepEqual(screencastStart[1], { format: 'jpeg', quality: 80, maxWidth: 2048, maxHeight: 2048, everyNthFrame: 1 });
+  assert.deepEqual(screencastStart[1], { format: 'jpeg', quality: 92, maxWidth: 3840, maxHeight: 3840, everyNthFrame: 1 });
   const initialFrame = events.slice(beforeEvents).find(e => e.command === 'frame');
   assert.equal(initialFrame.mimeType, 'image/jpeg');
 

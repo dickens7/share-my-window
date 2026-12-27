@@ -1,4 +1,4 @@
-import { captureConstraints, stopCapture, videoEncodingPolicy } from './capture.js';
+import { captureConstraints, preferredVideoCodecs, stopCapture, videoEncodingPolicy } from './capture.js';
 import { pasteHostImage } from './host-clipboard.js';
 import { receiveClipboard } from './clipboard-transfer.js';
 
@@ -312,6 +312,15 @@ async function peerLost(s, generation, reason) {
   closePeer(s);
   await notify(s, 'waiting', { reason }).catch(() => end(s, '控制器不可用。'));
 }
+function applyCodecPreference(s) {
+  if (!s.pc || !s.sender || typeof globalThis.RTCRtpSender?.getCapabilities !== 'function') return;
+  try {
+    const transceiver = s.pc.getTransceivers?.().find(item => item.sender === s.sender);
+    if (typeof transceiver?.setCodecPreferences !== 'function') return;
+    const ordered = preferredVideoCodecs(globalThis.RTCRtpSender.getCapabilities('video')?.codecs, s.degradationPreference);
+    if (ordered.length) transceiver.setCodecPreferences(ordered);
+  } catch { /* Browser-specific codec hints must not break negotiation. */ }
+}
 async function startPeer(s) {
   if (active.get(s.id) !== s || s.ended) return;
   closePeer(s);
@@ -344,6 +353,7 @@ async function startPeer(s) {
   };
   pc.ondatachannel = event => event.channel.close();
   for (const track of s.media.getVideoTracks()) s.sender = pc.addTrack(track, s.media);
+  applyCodecPreference(s);
   const channel = pc.createDataChannel('control', { ordered: true });
   const clipboard = pc.createDataChannel('clipboard', { ordered: true });
   s.channel = channel; s.clipboardChannel = clipboard; setupClipboardChannel(s, clipboard, generation);

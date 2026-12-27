@@ -244,9 +244,9 @@ async function startManagedCapture(s) {
   s.captureProgress.step = 'screencast';
   await cdp(s, 'Page.startScreencast', {
     format: 'jpeg',
-    quality: 80,
-    maxWidth: 2048,
-    maxHeight: 2048,
+    quality: 92,
+    maxWidth: 3840,
+    maxHeight: 3840,
     everyNthFrame: 1,
   });
   let timeoutId;

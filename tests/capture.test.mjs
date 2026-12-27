@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureConstraints, stopCapture, videoEncodingPolicy } from '../extension/capture.js';
+import { captureConstraints, preferredVideoCodecs, stopCapture, videoEncodingPolicy } from '../extension/capture.js';
 import { PageController } from '../extension/page-control.js';
 test('tab capture opens a fixed physical rectangle, not square maxima or advisory ideals', () => {
   for (const [w,h] of [[1600,900],[800,1200],[2880,1800]]) {
@@ -13,25 +13,47 @@ test('tab capture opens a fixed physical rectangle, not square maxima or advisor
   assert.throws(()=>captureConstraints('id',0,900));
 });
 test('video encoding policy bounds bitrate, framerate and contentHint by source and preference', () => {
-  const managed = videoEncodingPolicy({ source: 'debugger', degradationPreference: 'balanced', width: 2048, height: 1280 });
+  const managed = videoEncodingPolicy({ source: 'debugger', degradationPreference: 'balanced', width: 2560, height: 1440 });
   assert.equal(managed.contentHint, 'detail');
   assert.equal(managed.maxFramerate, 30);
-  assert.ok(managed.maxBitrate >= 2_500_000 && managed.maxBitrate <= 8_000_000);
-  const managedHigh = videoEncodingPolicy({ source: 'debugger', degradationPreference: 'maintain-resolution', width: 2048, height: 2048 });
+  assert.equal(managed.maxBitrate, 14_000_000);
+  const managedSmall = videoEncodingPolicy({ source: 'debugger', degradationPreference: 'balanced', width: 1280, height: 720 });
+  assert.equal(managedSmall.maxBitrate, 4_000_000);
+  const managedHigh = videoEncodingPolicy({ source: 'debugger', degradationPreference: 'maintain-resolution', width: 2560, height: 1440 });
   assert.equal(managedHigh.maxFramerate, 30);
-  assert.equal(managedHigh.maxBitrate, 10_000_000);
+  assert.equal(managedHigh.maxBitrate, 16_000_000);
   const tabBalanced = videoEncodingPolicy({ source: 'tab', degradationPreference: 'balanced', width: 2880, height: 1800 });
   assert.equal(tabBalanced.contentHint, 'detail');
   assert.equal(tabBalanced.maxFramerate, 60);
-  assert.equal(tabBalanced.maxBitrate, 12_000_000);
+  assert.equal(tabBalanced.maxBitrate, 14_000_000);
   const tabSmooth = videoEncodingPolicy({ source: 'tab', degradationPreference: 'maintain-framerate', width: 1280, height: 720 });
   assert.equal(tabSmooth.contentHint, 'motion');
   assert.equal(tabSmooth.maxFramerate, 60);
-  assert.equal(tabSmooth.maxBitrate, 3_000_000);
+  assert.equal(tabSmooth.maxBitrate, 3_225_600);
   const tabSharp = videoEncodingPolicy({ source: 'tab', degradationPreference: 'maintain-resolution', width: 2560, height: 1440 });
   assert.equal(tabSharp.contentHint, 'detail');
   assert.equal(tabSharp.maxFramerate, 30);
-  assert.equal(tabSharp.maxBitrate, 14_000_000);
+  assert.equal(tabSharp.maxBitrate, 16_000_000);
+});
+test('preferredVideoCodecs prioritizes VP9 profile 0 for sharp text and H264 for motion while keeping RTX', () => {
+  const sample = [
+    { mimeType: 'video/VP8' },
+    { mimeType: 'video/rtx', sdpFmtpLine: 'apt=96' },
+    { mimeType: 'video/H264', sdpFmtpLine: 'profile-level-id=42e01f' },
+    { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=2' },
+    { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' },
+  ];
+  const balanced = preferredVideoCodecs(sample, 'balanced');
+  assert.equal(balanced[0].mimeType, 'video/VP9');
+  assert.equal(balanced[0].sdpFmtpLine, 'profile-id=0');
+  assert.equal(balanced[1].mimeType, 'video/VP9');
+  assert.equal(balanced[2].mimeType, 'video/H264');
+  assert.equal(balanced[3].mimeType, 'video/VP8');
+  assert.equal(balanced[4].mimeType, 'video/rtx');
+  const smooth = preferredVideoCodecs(sample, 'maintain-framerate');
+  assert.equal(smooth[0].mimeType, 'video/H264');
+  assert.equal(smooth[1].mimeType, 'video/VP9');
+  assert.equal(smooth[1].sdpFmtpLine, 'profile-id=0');
 });
 test('replacing capture stops its tracks without treating it as session termination', () => {
   let stopped=0; const track={onended:()=>assert.fail('manual stop must not end sharing'),stop(){stopped++;}};
