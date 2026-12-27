@@ -279,7 +279,7 @@ async function start(message) {
     if (!config.noAuth) throw new Error('请填写服务控制台中的连接令牌。');
     message.managedNoAuth = true;
   }
-  const preference = degradationPreference(message.degradationPreference || 'maintain-resolution');
+  const preference = degradationPreference(message.degradationPreference || 'balanced');
   const s = { id: crypto.randomUUID(), tabId: message.tabId, title: '共享标签页', origin: '', server,
     degradationPreference: preference, gate: new InputGate(), status: 'starting', room: null,
     managedAssignmentId: typeof message.managedAssignmentId === 'string' ? message.managedAssignmentId : null,

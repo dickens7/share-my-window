@@ -1,4 +1,4 @@
-import { captureConstraints, stopCapture } from './capture.js';
+import { captureConstraints, stopCapture, videoEncodingPolicy } from './capture.js';
 import { pasteHostImage } from './host-clipboard.js';
 import { receiveClipboard } from './clipboard-transfer.js';
 
@@ -20,8 +20,8 @@ function closePeer(s) {
   if (!s) return;
   s.peerGeneration = (s.peerGeneration || 0) + 1;
   s.clipboardReceiver?.close(); s.clipboardReceiver = null;
-  clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); clearInterval(s.statsTimer);
-  s.negotiationTimer = null; s.disconnectTimer = null; s.statsTimer = null; s.statsPrevious = null; s.pendingIce = [];
+  clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); clearInterval(s.statsTimer); clearInterval(s.frameKeepalive);
+  s.negotiationTimer = null; s.disconnectTimer = null; s.statsTimer = null; s.frameKeepalive = null; s.statsPrevious = null; s.pendingIce = [];
   for (const channel of [s.channel, s.clipboardChannel]) {
     if (!channel) continue;
     channel.onopen = channel.onclose = channel.onerror = channel.onmessage = null;
@@ -72,8 +72,9 @@ async function createMedia(message, s) {
     s.source = 'tab';
   }
   s.captureSize = { width, height };
+  const hint = videoEncodingPolicy({ source: s.source, degradationPreference: s.degradationPreference, width, height }).contentHint;
   for (const track of media.getVideoTracks()) {
-    track.contentHint = 'detail';
+    track.contentHint = hint;
     track.onended = () => end(s, '标签页捕获已停止。');
   }
   return media;
@@ -108,7 +109,7 @@ async function replaceCapture(s, message) {
   if (active.get(s.id) !== s || s.ended || s.source !== 'debugger') throw new Error('托管媒体会话已失效。');
   const previous = s.media;
   const previousWriter = s.frameWriter;
-  s.frameWriter = null; s.canvas = null; s.context = null;
+  s.frameWriter = null; s.canvas = null; s.context = null; s.hasFrame = false;
   const media = await createMedia({ ...message, source: 'debugger', captureMode: 'canvas' }, s);
   if (active.get(s.id) !== s || s.ended) {
     media.getTracks().forEach(track => track.stop());
@@ -132,6 +133,11 @@ function decodeBase64(data) {
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
+function pushCanvasFrame(s) {
+  if (s.source !== 'debugger' || !s.canvas || !s.hasFrame || s.ended || active.get(s.id) !== s) return;
+  const track = s.media?.getVideoTracks()?.[0];
+  if (track?.readyState === 'live') track.requestFrame?.();
+}
 async function drawFrame(s, data, mimeType = 'image/jpeg') {
   if (s.source !== 'debugger' || active.get(s.id) !== s || s.ended) return;
   const type = mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
@@ -148,6 +154,8 @@ async function drawFrame(s, data, mimeType = 'image/jpeg') {
         s.canvas.width = bitmap.width; s.canvas.height = bitmap.height;
       }
       s.context.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
+      s.hasFrame = true;
+      s.lastFrameAt = performance.now();
       s.media.getVideoTracks()[0].requestFrame();
     }
     if (!s.captureSize || s.captureSize.width !== bitmap.width || s.captureSize.height !== bitmap.height) {
@@ -164,17 +172,32 @@ function sendFeedback(s, payload) {
 }
 async function applyVideoPreference(s) {
   if (!s.sender) return;
+  const policy = videoEncodingPolicy({
+    source: s.source,
+    degradationPreference: s.degradationPreference,
+    width: s.captureSize?.width,
+    height: s.captureSize?.height,
+  });
   try {
-    const p = s.sender.getParameters(); p.degradationPreference = s.degradationPreference;
+    const p = s.sender.getParameters(); p.degradationPreference = policy.degradationPreference;
     p.encodings ??= [{}];
-    for (const encoding of p.encodings) { encoding.scaleResolutionDownBy = 1; encoding.maxFramerate = 60; }
+    for (const encoding of p.encodings) {
+      encoding.scaleResolutionDownBy = policy.scaleResolutionDownBy;
+      encoding.maxFramerate = policy.maxFramerate;
+      encoding.maxBitrate = policy.maxBitrate;
+    }
     await s.sender.setParameters(p);
-    const bitrate = Math.min(32_000_000, Math.max(8_000_000,
-      Math.round((s.captureSize?.width || 1280) * (s.captureSize?.height || 720) * 8)));
-    const quality = s.sender.getParameters(); quality.degradationPreference = s.degradationPreference; quality.encodings ??= [{}];
-    for (const encoding of quality.encodings) encoding.maxBitrate = bitrate;
-    await s.sender.setParameters(quality);
-  } catch { /* Browser-specific encoder hints must not break the connection. */ }
+  } catch {
+    try {
+      const fallback = s.sender.getParameters(); fallback.degradationPreference = policy.degradationPreference;
+      fallback.encodings ??= [{}];
+      for (const encoding of fallback.encodings) {
+        encoding.scaleResolutionDownBy = policy.scaleResolutionDownBy;
+        encoding.maxFramerate = policy.maxFramerate;
+      }
+      await s.sender.setParameters(fallback);
+    } catch { /* Browser-specific encoder hints must not break the connection. */ }
+  }
 }
 async function resizeCapture(s, payload) {
   // Navigation callbacks can overlap the input queue. Serialize stream replacement.
@@ -196,7 +219,9 @@ async function resizeCapture(s, payload) {
       const media = await navigator.mediaDevices.getUserMedia(captureConstraints(streamId, width, height));
       if (s.ended || active.get(s.id) !== s) { stopCapture(media); return; }
       const replacement = media.getVideoTracks()[0];
-      replacement.contentHint = 'detail';
+      replacement.contentHint = videoEncodingPolicy({
+        source: s.source, degradationPreference: s.degradationPreference, width, height,
+      }).contentHint;
       replacement.onended = () => end(s, '标签页捕获已停止。');
       try { if (s.sender) await s.sender.replaceTrack(replacement); }
       catch (error) { stopCapture(media); throw error; }
@@ -294,6 +319,17 @@ async function startPeer(s) {
     if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
     if (pc.connectionState === 'connected') {
       clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); startStats(s, generation);
+      pushCanvasFrame(s);
+      clearInterval(s.frameKeepalive);
+      if (s.source === 'debugger' && s.canvas) {
+        s.frameKeepalive = setInterval(() => {
+          if (active.get(s.id) !== s || s.peerGeneration !== generation || s.ended) return;
+          if (s.hasFrame && performance.now() - (s.lastFrameAt || 0) >= 350) {
+            s.lastFrameAt = performance.now();
+            pushCanvasFrame(s);
+          }
+        }, 400);
+      }
       void notify(s, 'connected').catch(() => end(s, '控制器不可用。'));
     } else if (pc.connectionState === 'disconnected') {
       clearTimeout(s.disconnectTimer); s.disconnectTimer = setTimeout(() => void peerLost(s, generation, '连接暂时中断。'), 3000);

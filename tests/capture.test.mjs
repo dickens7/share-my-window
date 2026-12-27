@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captureConstraints, stopCapture } from '../extension/capture.js';
+import { captureConstraints, stopCapture, videoEncodingPolicy } from '../extension/capture.js';
 import { PageController } from '../extension/page-control.js';
 test('tab capture opens a fixed physical rectangle, not square maxima or advisory ideals', () => {
   for (const [w,h] of [[1600,900],[800,1200],[2880,1800]]) {
@@ -11,6 +11,27 @@ test('tab capture opens a fixed physical rectangle, not square maxima or advisor
   }
   assert.throws(()=>captureConstraints('',1200,800));
   assert.throws(()=>captureConstraints('id',0,900));
+});
+test('video encoding policy bounds bitrate, framerate and contentHint by source and preference', () => {
+  const managed = videoEncodingPolicy({ source: 'debugger', degradationPreference: 'balanced', width: 2048, height: 1280 });
+  assert.equal(managed.contentHint, 'detail');
+  assert.equal(managed.maxFramerate, 30);
+  assert.ok(managed.maxBitrate >= 2_500_000 && managed.maxBitrate <= 8_000_000);
+  const managedHigh = videoEncodingPolicy({ source: 'debugger', degradationPreference: 'maintain-resolution', width: 2048, height: 2048 });
+  assert.equal(managedHigh.maxFramerate, 30);
+  assert.equal(managedHigh.maxBitrate, 10_000_000);
+  const tabBalanced = videoEncodingPolicy({ source: 'tab', degradationPreference: 'balanced', width: 2880, height: 1800 });
+  assert.equal(tabBalanced.contentHint, 'detail');
+  assert.equal(tabBalanced.maxFramerate, 60);
+  assert.equal(tabBalanced.maxBitrate, 12_000_000);
+  const tabSmooth = videoEncodingPolicy({ source: 'tab', degradationPreference: 'maintain-framerate', width: 1280, height: 720 });
+  assert.equal(tabSmooth.contentHint, 'motion');
+  assert.equal(tabSmooth.maxFramerate, 60);
+  assert.equal(tabSmooth.maxBitrate, 3_000_000);
+  const tabSharp = videoEncodingPolicy({ source: 'tab', degradationPreference: 'maintain-resolution', width: 2560, height: 1440 });
+  assert.equal(tabSharp.contentHint, 'detail');
+  assert.equal(tabSharp.maxFramerate, 30);
+  assert.equal(tabSharp.maxBitrate, 14_000_000);
 });
 test('replacing capture stops its tracks without treating it as session termination', () => {
   let stopped=0; const track={onended:()=>assert.fail('manual stop must not end sharing'),stop(){stopped++;}};

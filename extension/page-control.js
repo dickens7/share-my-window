@@ -44,7 +44,7 @@ export class PageController {
   constructor(send, emit = async () => {}, alive = () => true) {
     this.send = send; this.emit = emit; this.alive = alive;
     this.keys = new Map(); this.buttons = new Set(); this.point = { x: 0, y: 0 };
-    this.viewport = null; this.metricsAt = 0; this.lastSurface = 0; this.lastSurfaceStamp = '';
+    this.viewport = null; this.metricsAt = 0; this.lastSurface = -Infinity; this.lastSurfaceStamp = '';
     this.surfaceTimer = null; this.surfaceInFlight = null; this.surfaceDirty = false; this.surfaceUrgent = false;
     this.resize = null; this.closed = false;
   }

@@ -77,7 +77,10 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     await Promise.all([rpc('resize',{payload:{...payload,pixelWidth:800,pixelHeight:1200}}),rpc('resize',{payload:{...payload,pixelWidth:2880,pixelHeight:1800}})]);
     assert.equal(ids,4);assert.equal(replacements,4);assert.equal(connections,1);
     assert.equal(tracks.at(-1).getSettings().width,2880);assert.equal(tracks.at(-1).readyState,'live');
+    assert.equal(tracks.at(-1).contentHint,'motion');
     assert.equal(encoding.degradationPreference,'maintain-framerate');
+    assert.equal(encoding.encodings[0].maxFramerate,60);
+    assert.equal(encoding.encodings[0].maxBitrate,12_000_000);
     firstControl.onmessage({data:'{"input":"sample"}'});await delay(5);assert.ok(notifications.some(m=>m.command==='input'));
     firstClipboard.onmessage({data:JSON.stringify({type:'clipboard-start',id:'clip-1',mime:'image/png',size:3})});
     firstClipboard.onmessage({data:new Uint8Array([1,2,3]).buffer});
@@ -105,6 +108,10 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     assert.equal(requestedFrames,1);
     assert.equal(canvases.at(-1).width,1);
     assert.equal(canvases.at(-1).height,1);
+    assert.equal(tracks.at(-1).contentHint,'detail');
+    assert.equal(encoding.degradationPreference,'balanced');
+    assert.equal(encoding.encodings[0].maxFramerate,30);
+    assert.equal(encoding.encodings[0].maxBitrate,2_500_000);
     assert.ok(notifications.some(m=>m.command==='capture-size'&&m.width===1&&m.height===1));
     await rpc('stop');
     let written=0,closed=0,aborted=0;

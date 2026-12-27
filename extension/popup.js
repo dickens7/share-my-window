@@ -86,7 +86,7 @@ $('copy').onclick = () => action(async () => {
 });
 const [config, secret, tabs] = await Promise.all([chrome.storage.local.get(['server', 'degradationPreference']), chrome.storage.session.get('admin'), chrome.tabs.query({ active: true, currentWindow: true })]);
 if (config.server) $('server').value = config.server;
-$('degradation').value = config.degradationPreference || 'maintain-resolution';
+$('degradation').value = config.degradationPreference || 'balanced';
 if (secret.admin) $('admin').value = secret.admin;
 tabId = tabs[0]?.id;
 $('current-tab').textContent = tabs[0]?.title || '当前标签页';
