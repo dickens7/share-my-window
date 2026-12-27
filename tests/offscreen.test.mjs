@@ -6,7 +6,7 @@ test('real offscreen code renews tab capture with exact geometry without reconne
   const globals = {chrome:globalThis.chrome,WebSocket:globalThis.WebSocket,RTCPeerConnection:globalThis.RTCPeerConnection,
     document:globalThis.document,createImageBitmap:globalThis.createImageBitmap,fetch:globalThis.fetch,
     MediaStreamTrackGenerator:globalThis.MediaStreamTrackGenerator,MediaStream:globalThis.MediaStream,VideoFrame:globalThis.VideoFrame};
-  let listener,socket,encoding,ids=0,replacements=0,connections=0,requestedFrames=0;
+  let listener,socket,lastPc,encoding,ids=0,replacements=0,connections=0,requestedFrames=0,canvasDraws=0;
   const notifications=[],messages=[],sent=[],opened=[],tracks=[],channels=[],clipboardPosts=[],canvases=[];
   const id='a'.repeat(32);
   const rpc=(command,extra={})=>new Promise(resolve=>listener({target:'offscreen',sessionId:'session',command,...extra},{id,url:`chrome-extension://${id}/worker.js`},resolve));
@@ -21,7 +21,7 @@ test('real offscreen code renews tab capture with exact geometry without reconne
   globalThis.document={createElement:tag=>tag==='canvas'?(() => {
     const canvas = {
       width:0,height:0,
-      getContext:()=>({drawImage(){},getImageData:()=>({data:new Uint8ClampedArray([255,0,0,255])})}),
+      getContext:()=>({drawImage(){canvasDraws++;},getImageData:()=>({data:new Uint8ClampedArray([255,0,0,255])})}),
       captureStream:rate=> {
         assert.equal(rate,0);
         const track={readyState:'live',contentHint:'',onended:null,requestFrame(){requestedFrames++;},stop(){this.readyState='ended';}};
@@ -45,7 +45,7 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     close(){this.readyState=3;}
   };
   globalThis.RTCPeerConnection=class {
-    constructor(){connections++;}
+    constructor(){connections++;lastPc=this;}
     addTrack(){return {getParameters:()=>({encodings:[{}]}),setParameters:async p=>{encoding=p;},replaceTrack:async track=>{assert.equal(track.readyState,'live');replacements++;}};}
     createDataChannel(label){
       const channel={label,readyState:'connecting',bufferedAmount:0,
@@ -113,6 +113,12 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     assert.equal(encoding.encodings[0].maxFramerate,30);
     assert.equal(encoding.encodings[0].maxBitrate,2_500_000);
     assert.ok(notifications.some(m=>m.command==='capture-size'&&m.width===1&&m.height===1));
+    // Reconnecting/connecting on a static page must dirty the canvas and push a cached frame
+    const drawsBeforeConnect = canvasDraws, framesBeforeConnect = requestedFrames;
+    lastPc.connectionState = 'connected';
+    lastPc.onconnectionstatechange();
+    assert.equal(canvasDraws, drawsBeforeConnect + 1, 'keepalive must dirty canvas before requestFrame');
+    assert.equal(requestedFrames, framesBeforeConnect + 1, 'connected peer must immediately receive cached canvas frame');
     await rpc('stop');
     let written=0,closed=0,aborted=0;
     globalThis.MediaStreamTrackGenerator=class {
@@ -144,7 +150,7 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     assert.equal(canvases.at(-1).width,800);
     assert.equal(canvases.at(-1).height,600);
     await rpc('frame',{data:'aGVsbG8='});
-    assert.equal(requestedFrames,2,'replacing a detached managed capture keeps the media session alive');
+    assert.equal(requestedFrames,3,'replacing a detached managed capture keeps the media session alive');
     await rpc('stop');
     assert.equal(aborted,1,'stopping unblocks pending frame writes');
   } finally {

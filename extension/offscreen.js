@@ -134,9 +134,16 @@ function decodeBase64(data) {
   return bytes;
 }
 function pushCanvasFrame(s) {
-  if (s.source !== 'debugger' || !s.canvas || !s.hasFrame || s.ended || active.get(s.id) !== s) return;
+  if (s.source !== 'debugger' || !s.canvas || !s.context || !s.hasFrame || s.ended || active.get(s.id) !== s) return;
   const track = s.media?.getVideoTracks()?.[0];
-  if (track?.readyState === 'live') track.requestFrame?.();
+  if (track?.readyState !== 'live') return;
+  // Chromium's canvas.captureStream(0) only emits a frame after a canvas draw
+  // marks the surface dirty; a 1x1 self-blit keeps pixels identical while
+  // letting requestFrame() deliver the cached frame to new or idle peers.
+  if (s.canvas.width > 0 && s.canvas.height > 0) {
+    s.context.drawImage(s.canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+  }
+  track.requestFrame?.();
 }
 async function drawFrame(s, data, mimeType = 'image/jpeg') {
   if (s.source !== 'debugger' || active.get(s.id) !== s || s.ended) return;
