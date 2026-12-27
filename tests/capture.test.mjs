@@ -35,3 +35,64 @@ test('resize repair reapplies identical page metrics', async () => {
   await controller.dispatch({ ...size, repair: true });
   assert.equal(commands.filter(method => method === 'Emulation.setDeviceMetricsOverride').length, 2);
 });
+test('surface inspection never blocks wheel/typing dispatch and deduplicates unchanged feedback', async () => {
+  let evals = 0, releaseEval, selection = '';
+  const emitted = [], dispatched = [];
+  const controller = new PageController(async (method, params) => {
+    if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 1000, clientHeight: 800 } };
+    if (method === 'Runtime.evaluate') {
+      evals++;
+      if (evals === 1) await new Promise(resolve => { releaseEval = resolve; });
+      return { result: { value: { cursor: 'default', selection, editable: true } } };
+    }
+    if (method === 'Input.dispatchMouseEvent') dispatched.push([method, params]);
+    return {};
+  }, async payload => { emitted.push(payload); });
+  await controller.initialize();
+  for (let i = 0; i < 5; i++) {
+    await controller.dispatch({ kind: 'wheel', x: 0.5, y: 0.5, dx: 0, dy: 40, modifiers: 0 });
+  }
+  assert.equal(dispatched.length, 5, 'wheel events must dispatch immediately while Runtime.evaluate is in flight');
+  assert.equal(evals, 1, 'burst wheel events must not stack parallel Runtime.evaluate calls');
+  releaseEval();
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(emitted.length, 1, 'identical surface snapshots must not emit duplicate messages');
+  selection = 'selected text';
+  await controller.dispatch({ kind: 'key', phase: 'down', key: 'a', code: 'KeyA', keyCode: 65, modifiers: 2, repeat: false, location: 0 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(emitted.at(-1)?.selection, 'selected text', 'Ctrl+A must refresh selection immediately');
+  await controller.close();
+});
+test('slow surface inspection cools down after completion and urgent/reset refreshes always emit', async () => {
+  let evals = 0, releaseSlow;
+  const emitted = [], expressions = [];
+  const controller = new PageController(async (method, params) => {
+    if (method === 'Page.getLayoutMetrics') return { cssVisualViewport: { clientWidth: 1000, clientHeight: 800 } };
+    if (method === 'Runtime.evaluate') {
+      evals++;
+      expressions.push(params.expression);
+      if (evals === 1) await new Promise(resolve => { releaseSlow = resolve; });
+      return { result: { value: { cursor: 'pointer', selection: 'kept', editable: false } } };
+    }
+    return {};
+  }, async payload => { emitted.push(payload); });
+  await controller.initialize();
+  await controller.dispatch({ kind: 'wheel', x: 0.25, y: 0.5, dx: 0, dy: 60, modifiers: 0 });
+  assert.deepEqual(controller.point, { x: 250, y: 400 }, 'wheel must update inspection coordinates');
+  assert.ok(expressions[0].includes('{"x":250,"y":400}'));
+  await controller.dispatch({ kind: 'wheel', x: 0.3, y: 0.5, dx: 0, dy: 60, modifiers: 0 });
+  await new Promise(resolve => setTimeout(resolve, 140));
+  releaseSlow();
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(evals, 1, 'slow Runtime.evaluate must cool down after completion rather than firing back-to-back');
+  await new Promise(resolve => setTimeout(resolve, 130));
+  assert.equal(evals, 2, 'trailing inspection must run after the post-completion cooldown');
+  assert.equal(emitted.length, 1, 'non-urgent trailing inspection still deduplicates unchanged snapshots');
+  await controller.dispatch({ kind: 'pointer', phase: 'up', x: 0.3, y: 0.5, button: 0, buttons: 0, clicks: 1, modifiers: 0 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(emitted.length, 2, 'urgent pointerup must emit even when the snapshot matches the cached one');
+  controller.resetSurface();
+  await controller.surface(true);
+  assert.equal(emitted.length, 3, 'resetSurface must clear dedup cache for a new viewer');
+  await controller.close();
+});

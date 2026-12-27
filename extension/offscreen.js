@@ -126,6 +126,7 @@ async function replaceCapture(s, message) {
 }
 function decodeBase64(data) {
   if (typeof data !== 'string' || data.length > 16 * 1024 * 1024) throw new Error('托管页面截图无效。');
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(data);
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
