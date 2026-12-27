@@ -133,8 +133,16 @@ test('managed screencast uses bounded JPEG and drops superseded frames while coa
   assert.equal(managedCapture.degradationPreference, 'balanced', 'managed sessions must default to balanced degradation');
   const screencastStart = commands.slice(beforeCommands).find(([m]) => m === 'Page.startScreencast');
   assert.deepEqual(screencastStart[1], { format: 'jpeg', quality: 92, maxWidth: 3840, maxHeight: 3840, everyNthFrame: 1 });
+  assert.ok(commands.slice(beforeCommands).some(([m]) => m === 'Page.stopScreencast'),
+    'waiting managed session must pause screencast until a viewer connects');
   const initialFrame = events.slice(beforeEvents).find(e => e.command === 'frame');
   assert.equal(initialFrame.mimeType, 'image/jpeg');
+
+  const engine = (command, extra = {}) => rpc(command, extra, true);
+  const startsBeforeApprove = commands.filter(([m]) => m === 'Page.startScreencast').length;
+  await engine('approved');
+  assert.equal(commands.filter(([m]) => m === 'Page.startScreencast').length, startsBeforeApprove + 1,
+    'approving a viewer must resume managed screencast');
 
   let releaseFrame, enteredFrame;
   const frameInFlight = new Promise(resolve => { enteredFrame = resolve; });
@@ -157,8 +165,6 @@ test('managed screencast uses bounded JPEG and drops superseded frames while coa
   const acked = commands.filter(([m]) => m === 'Page.screencastFrameAck').slice(acksBeforeBurst).map(([, p]) => p.sessionId);
   assert.deepEqual(acked.sort(), ['s1', 's2', 's3'], 'all received frames including dropped ones must be acknowledged');
 
-  const engine = (command, extra = {}) => rpc(command, extra, true);
-  await engine('approved');
   let unblock, enteredText;
   const textBlocked = new Promise(resolve => { enteredText = resolve; });
   holdText = () => { enteredText(); return new Promise(resolve => { unblock = resolve; }); };
@@ -182,6 +188,30 @@ test('managed screencast uses bounded JPEG and drops superseded frames while coa
   assert.equal(wheels[1].modifiers, 2);
   assert.equal(wheels[2].deltaY, 1480);
   assert.equal(wheels[2].modifiers, 2);
+
+  // Viewer visibility toggle pauses and resumes managed screencast without disconnecting
+  const stopsBeforeHide = commands.filter(([m]) => m === 'Page.stopScreencast').length;
+  const startsBeforeHide = commands.filter(([m]) => m === 'Page.startScreencast').length;
+  await send(7, { kind: 'visibility', hidden: true });
+  await delay(20);
+  assert.equal(commands.filter(([m]) => m === 'Page.stopScreencast').length, stopsBeforeHide + 1);
+  assert.equal(events.filter(e => e.command === 'visibility').at(-1)?.hidden, true);
+  const framesWhileHidden = events.filter(e => e.command === 'frame').length;
+  listeners.event({ tabId: 7 }, 'Page.screencastFrame', { data: 'aGlkZGVu', sessionId: 's-hidden' });
+  await delay(10);
+  assert.equal(events.filter(e => e.command === 'frame').length, framesWhileHidden, 'late frames while paused must not be forwarded');
+  assert.ok(commands.some(([m, p]) => m === 'Page.screencastFrameAck' && p?.sessionId === 's-hidden'));
+  await send(8, { kind: 'visibility', hidden: false });
+  await delay(20);
+  assert.equal(events.filter(e => e.command === 'visibility').at(-1)?.hidden, false);
+  assert.equal(commands.filter(([m]) => m === 'Page.startScreencast').length, startsBeforeHide + 1);
+  // Viewer leaving pauses screencast again and clears hidden state for the next viewer
+  await send(9, { kind: 'visibility', hidden: true });
+  await delay(20);
+  const startsBeforeRejoin = commands.filter(([m]) => m === 'Page.startScreencast').length;
+  await engine('waiting');
+  await engine('approved');
+  assert.equal(commands.filter(([m]) => m === 'Page.startScreencast').length, startsBeforeRejoin + 1);
   await rpc('stop');
 });
 

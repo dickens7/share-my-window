@@ -108,10 +108,30 @@ function signal(s, message) {
   if (s !== context || s.ended || s.ws?.readyState !== WebSocket.OPEN) throw new Error('连接已断开。');
   s.ws.send(JSON.stringify(message));
 }
+function scheduleVisibilitySync(s = context) {
+  if (!s || s.ended) return;
+  clearTimeout(s.visibilityTimer);
+  s.visibilityTimer = null;
+  if (document.hidden) {
+    if (s.sentHidden || s.videoTimer || !video.videoWidth) return;
+    s.visibilityTimer = setTimeout(() => {
+      s.visibilityTimer = null;
+      if (context !== s || s.ended || !document.hidden || s.sentHidden || !ready()) return;
+      if (sendInput({ kind: 'visibility', hidden: true })) s.sentHidden = true;
+    }, 2000);
+    return;
+  }
+  if (s.sentHidden && ready()) {
+    s.sentHidden = false;
+    sendInput({ kind: 'visibility', hidden: false });
+  }
+  if (ready()) { sendSize(); scheduleGeometryRepair(); }
+}
 function finish(s, reason) {
   if (!s || s.ended) return;
   input.release(); s.ended = true;
-  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearTimeout(s.videoTimer); clearInterval(s.ping); clearInterval(s.displayPoll); clearTimeout(geometryRepairTimer);
+  clearTimeout(s.joinTimer); clearTimeout(s.peerTimer); clearTimeout(s.videoTimer); clearTimeout(s.visibilityTimer); clearInterval(s.ping); clearInterval(s.displayPoll); clearTimeout(geometryRepairTimer);
+  s.visibilityTimer = null; s.sentHidden = false;
   s.channel?.close(); s.clipboard?.close(); s.pc?.close();
   if (s.ws?.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'end' }));
   s.ws?.close();
@@ -143,7 +163,7 @@ async function makePeer(s, offer) {
     }
     if (channel.label !== 'control' || s.channel) { channel.close(); return; }
     s.channel = channel;
-    channel.onopen = () => { sendSize(true); input.focus(); };
+    channel.onopen = () => { s.sentHidden = false; sendSize(true); input.focus(); scheduleVisibilitySync(s); };
     channel.onclose = () => finish(s, '共享连接已断开，可刷新页面重新连接。');
     channel.onerror = () => finish(s, '连接出现错误，可刷新页面重新连接。');
     channel.onmessage = event => {
@@ -152,8 +172,8 @@ async function makePeer(s, offer) {
         const message = JSON.parse(event.data);
         if (message.type === 'gate') {
           if (!validGate(message) || message.generation < s.gate.generation) return;
-          if (message.generation !== s.gate.generation) s.seq = 0;
-          s.gate = message; sendSize(true); input.focus();
+          if (message.generation !== s.gate.generation) { s.seq = 0; s.sentHidden = false; }
+          s.gate = message; sendSize(true); input.focus(); scheduleVisibilitySync(s);
         } else if (message.type === 'surface') input.feedback(message);
         else if (message.type === 'viewport') { s.viewport = message; updateDimensions(); scheduleGeometryRepair(); }
         else if (message.type === 'notice') notice(String(message.text || ''));
@@ -198,7 +218,7 @@ function connect(invite) {
   if (context && !context.ended) return;
   try {
     if (typeof RTCPeerConnection === 'undefined') throw new Error('当前浏览器不支持 WebRTC，请使用 Chrome 或 Edge。');
-    const s = { ended: false, accepted: false, invite, gate: { enabled: false, generation: 0 }, seq: 0, ice: [], chain: Promise.resolve(), lastPong: Date.now() };
+    const s = { ended: false, accepted: false, invite, gate: { enabled: false, generation: 0 }, seq: 0, ice: [], chain: Promise.resolve(), lastPong: Date.now(), sentHidden: false, visibilityTimer: null };
     context = s;
     const url = new URL('/ws', location.origin); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     s.ws = new WebSocket(url);
@@ -208,7 +228,7 @@ function connect(invite) {
         if (Date.now() - s.lastPong > 45000) { finish(s, '服务已断开。'); return; }
         try { signal(s, { type: 'ping' }); } catch { finish(s, '服务已断开。'); }
       }, 20000);
-      s.displayPoll = setInterval(() => { sendSize(); scheduleGeometryRepair(); }, 1000);
+      s.displayPoll = setInterval(() => { if (!document.hidden) { sendSize(); scheduleGeometryRepair(); } }, 1000);
     };
     s.ws.onmessage = event => {
       try { const message = JSON.parse(event.data); s.chain = s.chain.then(() => receive(s, message)).catch(e => finish(s, e.message)); }
@@ -250,9 +270,11 @@ $('page-dialog').addEventListener('close', () => { if (ready()) { sendInput({ ki
 video.addEventListener('loadeddata', () => {
   if (context?.videoTimer) { clearTimeout(context.videoTimer); context.videoTimer = null; }
   $('placeholder').hidden = true; showToolbar(); updateDimensions();
+  scheduleVisibilitySync(context);
 });
 video.addEventListener('resize', () => { updateDimensions(); scheduleGeometryRepair(); });
 video.addEventListener('click', () => { if (video.paused) void video.play().catch(() => {}); });
+document.addEventListener('visibilitychange', () => scheduleVisibilitySync(context));
 window.addEventListener('pagehide', () => { accessController?.abort(); finish(context, '接收页面已关闭。'); });
 window.addEventListener('hashchange', () => {
   if (!location.hash) return;

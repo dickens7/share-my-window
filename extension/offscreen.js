@@ -22,6 +22,7 @@ function closePeer(s) {
   s.clipboardReceiver?.close(); s.clipboardReceiver = null;
   clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); clearInterval(s.statsTimer); clearInterval(s.frameKeepalive);
   s.negotiationTimer = null; s.disconnectTimer = null; s.statsTimer = null; s.frameKeepalive = null; s.statsPrevious = null; s.pendingIce = [];
+  s.viewerHidden = false; s.connectedAt = 0;
   for (const channel of [s.channel, s.clipboardChannel]) {
     if (!channel) continue;
     channel.onopen = channel.onclose = channel.onerror = channel.onmessage = null;
@@ -95,6 +96,7 @@ async function capture(message) {
   if (!allowed.includes(message.degradationPreference)) throw new Error('无效的视频质量策略。');
   const s = { id: message.sessionId, ended: false, gate: { type: 'gate', enabled: false, generation: 0 },
     degradationPreference: message.degradationPreference, peerGeneration: 0, signalChain: Promise.resolve(),
+    viewerHidden: false, connectedAt: 0, lastFrameAt: 0, lastRealFrameAt: 0,
     inflight: 0, rateStart: performance.now(), rateCount: 0 };
   active.set(s.id, s);
   try {
@@ -161,8 +163,10 @@ async function drawFrame(s, data, mimeType = 'image/jpeg') {
         s.canvas.width = bitmap.width; s.canvas.height = bitmap.height;
       }
       s.context.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
+      const now = performance.now();
       s.hasFrame = true;
-      s.lastFrameAt = performance.now();
+      s.lastFrameAt = now;
+      s.lastRealFrameAt = now;
       s.media.getVideoTracks()[0].requestFrame();
     }
     if (!s.captureSize || s.captureSize.width !== bitmap.width || s.captureSize.height !== bitmap.height) {
@@ -185,10 +189,12 @@ async function applyVideoPreference(s) {
     width: s.captureSize?.width,
     height: s.captureSize?.height,
   });
+  const active = !s.viewerHidden;
   try {
     const p = s.sender.getParameters(); p.degradationPreference = policy.degradationPreference;
     p.encodings ??= [{}];
     for (const encoding of p.encodings) {
+      encoding.active = active;
       encoding.scaleResolutionDownBy = policy.scaleResolutionDownBy;
       encoding.maxFramerate = policy.maxFramerate;
       encoding.maxBitrate = policy.maxBitrate;
@@ -199,11 +205,24 @@ async function applyVideoPreference(s) {
       const fallback = s.sender.getParameters(); fallback.degradationPreference = policy.degradationPreference;
       fallback.encodings ??= [{}];
       for (const encoding of fallback.encodings) {
+        encoding.active = active;
         encoding.scaleResolutionDownBy = policy.scaleResolutionDownBy;
         encoding.maxFramerate = policy.maxFramerate;
       }
       await s.sender.setParameters(fallback);
     } catch { /* Browser-specific encoder hints must not break the connection. */ }
+  }
+}
+async function setVisibility(s, hidden) {
+  const next = Boolean(hidden);
+  if (s.viewerHidden === next) return;
+  s.viewerHidden = next;
+  await applyVideoPreference(s);
+  if (!next) {
+    const now = performance.now();
+    s.connectedAt = now;
+    s.lastFrameAt = now;
+    pushCanvasFrame(s);
   }
 }
 async function resizeCapture(s, payload) {
@@ -335,13 +354,22 @@ async function startPeer(s) {
     if (active.get(s.id) !== s || s.peerGeneration !== generation) return;
     if (pc.connectionState === 'connected') {
       clearTimeout(s.negotiationTimer); clearTimeout(s.disconnectTimer); startStats(s, generation);
-      pushCanvasFrame(s);
+      const now = performance.now();
+      s.connectedAt = now;
+      if (!s.viewerHidden) {
+        s.lastFrameAt = now;
+        pushCanvasFrame(s);
+      }
       clearInterval(s.frameKeepalive);
       if (s.source === 'debugger' && s.canvas) {
         s.frameKeepalive = setInterval(() => {
           if (active.get(s.id) !== s || s.peerGeneration !== generation || s.ended) return;
-          if (s.hasFrame && performance.now() - (s.lastFrameAt || 0) >= 350) {
-            s.lastFrameAt = performance.now();
+          if (s.viewerHidden || !s.hasFrame) return;
+          const tick = performance.now();
+          const fast = tick - (s.connectedAt || 0) < 3000 || tick - (s.lastRealFrameAt || 0) < 5000;
+          const interval = fast ? 350 : 2000;
+          if (tick - (s.lastFrameAt || 0) >= interval) {
+            s.lastFrameAt = tick;
             pushCanvasFrame(s);
           }
         }, 400);
@@ -438,6 +466,7 @@ async function handle(message, sender) {
     case 'frame': return drawFrame(s, message.data, message.mimeType);
     case 'capture-size': return;
     case 'feedback': sendFeedback(s, message.payload); return;
+    case 'visibility': return setVisibility(s, message.hidden);
     case 'resize': return resizeCapture(s, message.payload);
     case 'gate': s.gate = message.gate; sendGate(s); return;
     case 'stop': end(s, message.reason, false); return;

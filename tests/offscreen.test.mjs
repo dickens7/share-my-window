@@ -132,6 +132,35 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     lastPc.onconnectionstatechange();
     assert.equal(canvasDraws, drawsBeforeConnect + 1, 'keepalive must dirty canvas before requestFrame');
     assert.equal(requestedFrames, framesBeforeConnect + 1, 'connected peer must immediately receive cached canvas frame');
+    assert.equal(encoding.encodings[0].active, true);
+    // Hiding the viewer pauses WebRTC video encoding and suppresses keepalive ticks
+    assert.equal((await rpc('visibility', { hidden: true })).ok, true);
+    assert.equal(encoding.encodings[0].active, false);
+    const framesWhileHidden = requestedFrames;
+    await delay(450);
+    assert.equal(requestedFrames, framesWhileHidden, 'hidden viewer must not receive keepalive frames');
+    // Returning to foreground immediately re-enables encoding and pushes the cached canvas frame
+    const drawsBeforeResume = canvasDraws, framesBeforeResume = requestedFrames;
+    assert.equal((await rpc('visibility', { hidden: false })).ok, true);
+    assert.equal(encoding.encodings[0].active, true);
+    assert.equal(canvasDraws, drawsBeforeResume + 1);
+    assert.equal(requestedFrames, framesBeforeResume + 1);
+    // Adaptive keepalive backs off from 350ms to 2000ms once the page stays static for >5s
+    const realNow = performance.now.bind(performance);
+    let clockShift = 6000;
+    const origNow = performance.now;
+    performance.now = () => realNow() + clockShift;
+    try {
+      const framesAtIdleStart = requestedFrames;
+      await delay(450);
+      assert.equal(requestedFrames, framesAtIdleStart + 1, 'first tick after >5s idle triggers one keepalive');
+      // Next tick 450ms later is <2000ms since lastFrameAt, so keepalive stays quiet
+      const framesAfterOneIdleTick = requestedFrames;
+      await delay(450);
+      assert.equal(requestedFrames, framesAfterOneIdleTick, 'static keepalive must back off to 2000ms interval');
+    } finally {
+      performance.now = origNow;
+    }
     await rpc('stop');
     let written=0,closed=0,aborted=0;
     globalThis.MediaStreamTrackGenerator=class {
@@ -162,8 +191,9 @@ test('real offscreen code renews tab capture with exact geometry without reconne
     assert.equal((await rpc('replace-capture',{source:'debugger',width:800,height:600,degradationPreference:'balanced',captureMode:'canvas'})).ok,true);
     assert.equal(canvases.at(-1).width,800);
     assert.equal(canvases.at(-1).height,600);
+    const framesBeforeReplace = requestedFrames;
     await rpc('frame',{data:'aGVsbG8='});
-    assert.equal(requestedFrames,3,'replacing a detached managed capture keeps the media session alive');
+    assert.equal(requestedFrames, framesBeforeReplace + 1, 'replacing a detached managed capture keeps the media session alive');
     await rpc('stop');
     assert.equal(aborted,1,'stopping unblocks pending frame writes');
   } finally {

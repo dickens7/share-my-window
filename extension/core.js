@@ -85,6 +85,10 @@ export function parseInput(raw) {
       extra = ['accept', 'text'];
       if (typeof message.accept !== 'boolean' || !textValue(message.text, 4096)) return null;
       break;
+    case 'visibility':
+      extra = ['hidden'];
+      if (typeof message.hidden !== 'boolean') return null;
+      break;
     case 'release': case 'cut': extra = []; break;
     default: return null;
   }

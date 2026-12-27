@@ -167,14 +167,26 @@ function summary(s) {
     degradationPreference: s.degradationPreference, stats: s.stats || null, capture: s.captureProgress || null,
     invite: s.room && !s.ended ? `${s.server}/#room=${s.room.room}&token=${s.room.viewerToken}` : '' };
 }
+const SCREENCAST_OPTIONS = Object.freeze({
+  format: 'jpeg',
+  quality: 92,
+  maxWidth: 3840,
+  maxHeight: 3840,
+  everyNthFrame: 1,
+});
 function stopManagedCapture(s) {
   const loop = s.captureLoop;
   if (!loop) return;
   s.captureLoop = null;
   loop.stop();
 }
+async function syncManagedCapture(s) {
+  if (!live(s) || !s.captureLoop) return;
+  if (s.status === 'waiting' || s.viewerHidden) s.captureLoop.pause();
+  else await s.captureLoop.resume().catch(() => {});
+}
 async function startManagedCapture(s) {
-  let stopped = false, first = true, resolveFirst, rejectFirst, failures = 0;
+  let stopped = false, paused = false, first = true, resolveFirst, rejectFirst, failures = 0;
   let processing = false, pending = null, dropped = 0;
   const firstFrame = new Promise((resolve, reject) => { resolveFirst = resolve; rejectFirst = reject; });
   const ack = sessionId => {
@@ -182,8 +194,24 @@ async function startManagedCapture(s) {
     void cdp(s, 'Page.screencastFrameAck', { sessionId }).catch(() => {});
   };
   const loop = {
+    get paused() { return paused; },
+    pause() {
+      if (stopped || paused) return;
+      paused = true;
+      if (pending) { ack(pending.sessionId); pending = null; }
+      if (s.captureProgress) s.captureProgress.step = 'paused';
+      void cdp(s, 'Page.stopScreencast').catch(() => {});
+    },
+    async resume() {
+      if (stopped || !paused || !live(s)) return;
+      paused = false;
+      if (s.captureProgress) s.captureProgress.step = 'screencast';
+      await cdp(s, 'Page.startScreencast', SCREENCAST_OPTIONS);
+      if (stopped || paused) void cdp(s, 'Page.stopScreencast').catch(() => {});
+    },
     stop() {
       stopped = true;
+      paused = false;
       s.captureHandler = null;
       if (pending) { ack(pending.sessionId); pending = null; }
       void cdp(s, 'Page.stopScreencast').catch(() => {});
@@ -193,7 +221,7 @@ async function startManagedCapture(s) {
   s.captureLoop = loop;
   s.captureProgress = { frames: 0, dropped: 0, step: 'starting', error: '' };
   const processFrame = async params => {
-    if (stopped || !live(s)) return;
+    if (stopped || paused || !live(s)) return;
     try {
       s.captureProgress.step = 'publish';
       await engine(s, 'frame', { data: params.data, mimeType: 'image/jpeg' });
@@ -213,7 +241,7 @@ async function startManagedCapture(s) {
     if (processing) return;
     processing = true;
     try {
-      while (!stopped && live(s) && pending) {
+      while (!stopped && !paused && live(s) && pending) {
         const current = pending;
         pending = null;
         // Ack once publishing starts so Chromium can encode the next frame in
@@ -225,11 +253,11 @@ async function startManagedCapture(s) {
       }
     } finally {
       processing = false;
-      if (!stopped && live(s) && pending) void drainFrames();
+      if (!stopped && !paused && live(s) && pending) void drainFrames();
     }
   };
   s.captureHandler = params => {
-    if (stopped || !live(s)) {
+    if (stopped || paused || !live(s)) {
       ack(params.sessionId);
       return Promise.resolve();
     }
@@ -242,13 +270,7 @@ async function startManagedCapture(s) {
     return drainFrames();
   };
   s.captureProgress.step = 'screencast';
-  await cdp(s, 'Page.startScreencast', {
-    format: 'jpeg',
-    quality: 92,
-    maxWidth: 3840,
-    maxHeight: 3840,
-    everyNthFrame: 1,
-  });
+  await cdp(s, 'Page.startScreencast', SCREENCAST_OPTIONS);
   let timeoutId;
   const timeoutPromise = new Promise((_, reject) => {
     timeoutId = setTimeout(() => reject(new Error('托管页面在 10 秒内没有产生画面。')), 10000);
@@ -284,7 +306,7 @@ async function start(message) {
     degradationPreference: preference, gate: new InputGate(), status: 'starting', room: null,
     managedAssignmentId: typeof message.managedAssignmentId === 'string' ? message.managedAssignmentId : null,
     managedNoAuth: Boolean(message.managedNoAuth), managedHostId: message.managedHostId || null,
-    attached: false, queue: [], drain: null, stats: null, ended: false, initializing: true };
+    attached: false, viewerHidden: false, queue: [], drain: null, stats: null, ended: false, initializing: true };
   sessions.set(s.id, s); tabs.set(s.tabId, s); reasons.delete(s.tabId);
   s.startTask = begin(s, admin);
   try { await s.startTask; alive(s); return view(s.tabId); }
@@ -354,6 +376,7 @@ async function begin(s, admin) {
   if (room.inputProtocol !== 2 || room.sessionProtocol !== 1) throw new Error('服务端版本过旧，请升级并重启 share-my-window 服务后再分享。');
   await engine(s, 'connect', { server: s.server, room }); alive(s);
   if (s.status === 'starting') s.status = 'waiting';
+  await syncManagedCapture(s);
   if (room.expiresAt) s.expiry = setTimeout(() => void stop(s, '共享已结束。'), room.expiresAt - Date.now());
   await badge(s.tabId, s.status === 'waiting' ? 'ON' : 'LIVE');
 }
@@ -362,6 +385,7 @@ function enqueue(s, raw) {
   const input = s.gate.accept(raw); if (!input) return;
   const last = s.queue.at(-1);
   if (last && (input.kind === 'resize' && last.kind === 'resize'
+    || input.kind === 'visibility' && last.kind === 'visibility'
     || input.kind === 'pointer' && input.phase === 'move' && last.kind === 'pointer' && last.phase === 'move')) {
     s.queue[s.queue.length - 1] = input;
   } else if (last && input.kind === 'wheel' && last.kind === 'wheel'
@@ -385,6 +409,12 @@ async function drain(s) {
     const input = s.queue.shift();
     if (input.kind === 'clipboard') { await performPaste(s, input); continue; }
     if (!s.gate.current(input)) continue;
+    if (input.kind === 'visibility') {
+      s.viewerHidden = input.hidden;
+      await engine(s, 'visibility', { hidden: input.hidden }).catch(() => {});
+      await syncManagedCapture(s);
+      continue;
+    }
     try { await s.page.dispatch(input); }
     catch (error) {
       if (live(s)) await engine(s, 'feedback', { payload: { type: 'notice', text: `页面暂时无法执行该操作：${error.message}` } }).catch(() => {});
@@ -435,6 +465,7 @@ function recoverManaged(s) {
     });
     await startManagedCapture(s);
     s.status = s.gate.enabled ? 'connected' : 'waiting';
+    await syncManagedCapture(s);
     await badge(s.tabId, s.status === 'waiting' ? 'ON' : 'LIVE');
   })().catch(error => {
     if (live(s)) void stop(s, `托管页面连接已中断：${error.message}`);
@@ -517,14 +548,20 @@ async function handle(message, sender) {
       case 'capture-id': return chrome.tabCapture.getMediaStreamId({ targetTabId: s.tabId });
       case 'input': enqueue(s, message.raw); break;
       case 'pending':
-        s.status = 'connecting'; s.stats = null; s.page?.resetSurface?.();
+        s.status = 'connecting'; s.viewerHidden = false; s.stats = null; s.page?.resetSurface?.();
+        await syncManagedCapture(s);
         await engine(s, 'gate', { gate: s.gate.setEnabled(false) }); break;
       case 'approved':
-        s.status = 'connecting'; s.page?.resetSurface?.();
+        s.status = 'connecting'; s.viewerHidden = false; s.page?.resetSurface?.();
+        await syncManagedCapture(s);
         await engine(s, 'gate', { gate: s.gate.setEnabled(true) }); break;
-      case 'connected': s.status = 'connected'; await badge(s.tabId, 'LIVE'); break;
+      case 'connected':
+        s.status = 'connected';
+        await syncManagedCapture(s);
+        await badge(s.tabId, 'LIVE'); break;
       case 'waiting':
-        s.status = 'waiting'; s.stats = null; s.page?.resetSurface?.();
+        s.status = 'waiting'; s.viewerHidden = false; s.stats = null; s.page?.resetSurface?.();
+        await syncManagedCapture(s);
         await engine(s, 'gate', { gate: s.gate.setEnabled(false) }); await badge(s.tabId, 'ON'); break;
       case 'stats': s.stats = message.stats || null; break;
       case 'capture-size':
