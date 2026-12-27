@@ -955,10 +955,18 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/manage/me", get(me).options(preflight))
         .route("/api/manage/users", post(create_user).options(preflight))
         .route(
+            "/api/manage/users/cleanup",
+            post(cleanup_users).options(preflight),
+        )
+        .route(
             "/api/manage/users/{id}",
-            delete(delete_user).options(preflight),
+            patch(update_user).delete(delete_user).options(preflight),
         )
         .route("/api/manage/hosts", post(create_host).options(preflight))
+        .route(
+            "/api/manage/hosts/cleanup",
+            post(cleanup_hosts).options(preflight),
+        )
         .route(
             "/api/manage/ant/settings",
             get(ant_settings)
@@ -994,13 +1002,33 @@ pub(super) fn routes() -> Router<AppState> {
             post(create_resource).options(preflight),
         )
         .route(
+            "/api/manage/resources/cleanup",
+            post(cleanup_resources).options(preflight),
+        )
+        .route(
             "/api/manage/resources/{id}",
             patch(update_resource)
                 .delete(delete_resource)
                 .options(preflight),
         )
         .route("/api/manage/assignments", post(assign).options(preflight))
+        .route(
+            "/api/manage/assignments/release-all",
+            post(release_all_assignments).options(preflight),
+        )
+        .route(
+            "/api/manage/assignments/prune",
+            post(prune_assignment_history).options(preflight),
+        )
         .route("/api/manage/grants", post(grant).options(preflight))
+        .route(
+            "/api/manage/grants/batch",
+            post(batch_grant).options(preflight),
+        )
+        .route(
+            "/api/manage/grants/cleanup",
+            post(cleanup_grants).options(preflight),
+        )
         .route(
             "/api/manage/grants/{site}/{user}",
             delete(revoke_grant).options(preflight),
@@ -1288,6 +1316,36 @@ async fn create_user(
     Json(body): Json<Name>,
 ) -> Response {
     create_identity(state, headers, body, false).await
+}
+
+async fn update_user(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Name>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !valid_name(&body.name) {
+        return problem(StatusCode::BAD_REQUEST, "用户名称无效");
+    }
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let Some(index) = data.users.iter().position(|user| user.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    data.users[index].name = body.name.trim().into();
+    let user = data.users[index].clone();
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    let mut view = identity_view(&user, false);
+    view["manageUrl"] = json!(format!(
+        "{}/manage#user={}",
+        state.config.public_origin, user.token
+    ));
+    Json(view).into_response()
 }
 
 async fn create_host(
@@ -1863,9 +1921,56 @@ fn occupied_assignment(data: &Data, predicate: impl Fn(&Assignment) -> bool) -> 
         .any(|assignment| assignment.occupied() && predicate(assignment))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DeleteQuery {
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    purge_data: Option<bool>,
+}
+
+fn cleanup_host_runtime(state: &AppState, host: &Identity, purge_data: bool) -> bool {
+    if let Ok(mut windows) = state.managed_windows.lock() {
+        windows.remove(&host.id);
+    }
+    if let Ok(mut tasks) = state.ant_tasks.lock() {
+        tasks.remove(&host.id);
+    }
+    if let Ok(mut ready) = state.ant_extension_ready.lock() {
+        ready.remove(&host.id);
+    }
+    let child = state
+        .browser_children
+        .lock()
+        .ok()
+        .and_then(|mut children| children.remove(&host.id));
+    let safe_id = !host.id.is_empty() && host.id.bytes().all(|b| b.is_ascii_hexdigit());
+    let dir = (purge_data && safe_id).then(|| state.config.browser_data_dir.join(&host.id));
+    let had_dir = dir.as_ref().is_some_and(|path| path.exists());
+    if child.is_some() || had_dir {
+        std::thread::spawn(move || {
+            if let Some(mut child) = child {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Some(path) = dir {
+                for _ in 0..12 {
+                    if !path.exists() || fs::remove_dir_all(&path).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            }
+        });
+    }
+    had_dir
+}
+
 async fn delete_user(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteQuery>,
     headers: HeaderMap,
 ) -> Response {
     if !is_admin(&state, &headers) {
@@ -1877,7 +1982,19 @@ async fn delete_user(
         return StatusCode::NOT_FOUND.into_response();
     }
     if occupied_assignment(&data, |assignment| assignment.user_id == id) {
-        return problem(StatusCode::CONFLICT, "用户仍有活跃会话，请先释放");
+        if !query.force {
+            return problem(StatusCode::CONFLICT, "用户仍有活跃会话，请先释放");
+        }
+        let indices: Vec<_> = data
+            .assignments
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.user_id == id && a.occupied())
+            .map(|(i, _)| i)
+            .collect();
+        for index in indices {
+            retire_assignment(&state, &mut data, index, "用户已删除").await;
+        }
     }
     data.users.retain(|user| user.id != id);
     for resource in &mut data.resources {
@@ -1893,6 +2010,7 @@ async fn delete_user(
 async fn delete_host(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteQuery>,
     headers: HeaderMap,
 ) -> Response {
     if !is_admin(&state, &headers) {
@@ -1900,22 +2018,34 @@ async fn delete_host(
     }
     let mut store = state.management.lock().await;
     let mut data = store.data.clone();
-    if !data.hosts.iter().any(|host| host.id == id) {
+    let Some(host) = data.hosts.iter().find(|host| host.id == id).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
-    }
+    };
     if occupied_assignment(&data, |assignment| assignment.host_id == id) {
-        return problem(
-            StatusCode::CONFLICT,
-            "浏览器或其网址仍有活跃会话，请先关闭后再删除",
-        );
+        if !query.force {
+            return problem(
+                StatusCode::CONFLICT,
+                "浏览器或其网址仍有活跃会话，请先关闭后再删除",
+            );
+        }
+        let indices: Vec<_> = data
+            .assignments
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.host_id == id && a.occupied())
+            .map(|(i, _)| i)
+            .collect();
+        for index in indices {
+            retire_assignment(&state, &mut data, index, "浏览器已删除").await;
+        }
     }
-    let resource_ids: std::collections::HashSet<_> = data
+    let resource_ids: HashSet<_> = data
         .resources
         .iter()
         .filter(|resource| resource.host_id == id)
         .map(|resource| resource.id.clone())
         .collect();
-    data.hosts.retain(|host| host.id != id);
+    data.hosts.retain(|item| item.id != id);
     data.resources.retain(|resource| resource.host_id != id);
     data.access_links
         .retain(|link| !resource_ids.contains(&link.resource_id));
@@ -1925,29 +2055,15 @@ async fn delete_host(
     }
     drop(store);
 
-    if let Ok(mut windows) = state.managed_windows.lock() {
-        windows.remove(&id);
-    }
-    if let Ok(mut tasks) = state.ant_tasks.lock() {
-        tasks.remove(&id);
-    }
-    if let Ok(mut ready) = state.ant_extension_ready.lock() {
-        ready.remove(&id);
-    }
-    if let Ok(mut children) = state.browser_children.lock()
-        && let Some(mut child) = children.remove(&id)
-    {
-        let _ = child.kill();
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+    let purge = query.purge_data.unwrap_or(host.ant_profile.is_none());
+    cleanup_host_runtime(&state, &host, purge);
     StatusCode::NO_CONTENT.into_response()
 }
 
 async fn delete_resource(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteQuery>,
     headers: HeaderMap,
 ) -> Response {
     if !is_admin(&state, &headers) {
@@ -1959,7 +2075,19 @@ async fn delete_resource(
         return StatusCode::NOT_FOUND.into_response();
     }
     if occupied_assignment(&data, |assignment| assignment.resource_id == id) {
-        return problem(StatusCode::CONFLICT, "资源仍有活跃会话，请先释放");
+        if !query.force {
+            return problem(StatusCode::CONFLICT, "资源仍有活跃会话，请先释放");
+        }
+        let indices: Vec<_> = data
+            .assignments
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.resource_id == id && a.occupied())
+            .map(|(i, _)| i)
+            .collect();
+        for index in indices {
+            retire_assignment(&state, &mut data, index, "网址已删除").await;
+        }
     }
     data.resources.retain(|resource| resource.id != id);
     data.access_links.retain(|link| link.resource_id != id);
@@ -1967,6 +2095,357 @@ async fn delete_resource(
         return error;
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CleanupHostsRequest {
+    #[serde(default)]
+    ids: Vec<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    purge_data: Option<bool>,
+}
+
+async fn cleanup_hosts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CleanupHostsRequest>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let scope = body.scope.as_deref().unwrap_or("selected");
+    if !matches!(scope, "selected" | "idle" | "empty") {
+        return problem(StatusCode::BAD_REQUEST, "清理范围无效");
+    }
+    let id_set: HashSet<String> = body.ids.into_iter().collect();
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let candidates: Vec<Identity> = data
+        .hosts
+        .iter()
+        .filter(|host| match scope {
+            "selected" => id_set.contains(&host.id),
+            "idle" => !host_online(host) && !occupied_assignment(&data, |a| a.host_id == host.id),
+            "empty" => !data.resources.iter().any(|r| r.host_id == host.id),
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    let mut to_remove = Vec::new();
+    let mut skipped = 0usize;
+    for host in candidates {
+        let busy = occupied_assignment(&data, |a| a.host_id == host.id);
+        if busy && !body.force {
+            skipped += 1;
+            continue;
+        }
+        if busy {
+            let indices: Vec<_> = data
+                .assignments
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.host_id == host.id && a.occupied())
+                .map(|(i, _)| i)
+                .collect();
+            for index in indices {
+                retire_assignment(&state, &mut data, index, "浏览器已批量清理").await;
+            }
+        }
+        to_remove.push(host);
+    }
+    let remove_ids: HashSet<String> = to_remove.iter().map(|h| h.id.clone()).collect();
+    let resource_ids: HashSet<String> = data
+        .resources
+        .iter()
+        .filter(|r| remove_ids.contains(&r.host_id))
+        .map(|r| r.id.clone())
+        .collect();
+    data.hosts.retain(|h| !remove_ids.contains(&h.id));
+    data.resources.retain(|r| !remove_ids.contains(&r.host_id));
+    data.access_links
+        .retain(|link| !resource_ids.contains(&link.resource_id));
+    data.commands.retain(|c| !remove_ids.contains(&c.host_id));
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    drop(store);
+
+    let mut purged_dirs = 0usize;
+    for host in &to_remove {
+        let purge = body.purge_data.unwrap_or(host.ant_profile.is_none());
+        if cleanup_host_runtime(&state, host, purge) {
+            purged_dirs += 1;
+        }
+    }
+    Json(json!({
+        "deleted": to_remove.len(),
+        "skipped": skipped,
+        "purgedDirs": purged_dirs,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CleanupResourcesRequest {
+    #[serde(default)]
+    ids: Vec<String>,
+    #[serde(default)]
+    host_id: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn cleanup_resources(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CleanupResourcesRequest>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let scope = body.scope.as_deref().unwrap_or("selected");
+    if !matches!(scope, "selected" | "host" | "disabled" | "unassigned") {
+        return problem(StatusCode::BAD_REQUEST, "清理范围无效");
+    }
+    if scope == "host" && body.host_id.as_deref().unwrap_or("").is_empty() {
+        return problem(StatusCode::BAD_REQUEST, "请指定要清空网址的浏览器");
+    }
+    let id_set: HashSet<String> = body.ids.into_iter().collect();
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let candidate_ids: Vec<String> = data
+        .resources
+        .iter()
+        .filter(|r| {
+            if let Some(host_id) = body.host_id.as_deref()
+                && r.host_id != host_id
+            {
+                return false;
+            }
+            match scope {
+                "selected" => id_set.contains(&r.id),
+                "host" => true,
+                "disabled" => !r.enabled,
+                "unassigned" => r.allowed_user_ids.is_empty(),
+                _ => false,
+            }
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    let mut remove_ids = HashSet::new();
+    let mut skipped = 0usize;
+    for rid in candidate_ids {
+        let busy = occupied_assignment(&data, |a| a.resource_id == rid);
+        if busy && !body.force {
+            skipped += 1;
+            continue;
+        }
+        if busy {
+            let indices: Vec<_> = data
+                .assignments
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.resource_id == rid && a.occupied())
+                .map(|(i, _)| i)
+                .collect();
+            for index in indices {
+                retire_assignment(&state, &mut data, index, "网址已批量清理").await;
+            }
+        }
+        remove_ids.insert(rid);
+    }
+    data.resources.retain(|r| !remove_ids.contains(&r.id));
+    data.access_links
+        .retain(|link| !remove_ids.contains(&link.resource_id));
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    Json(json!({"deleted": remove_ids.len(), "skipped": skipped})).into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CleanupUsersRequest {
+    #[serde(default)]
+    ids: Vec<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn cleanup_users(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CleanupUsersRequest>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let scope = body.scope.as_deref().unwrap_or("selected");
+    if !matches!(scope, "selected" | "unassigned") {
+        return problem(StatusCode::BAD_REQUEST, "清理范围无效");
+    }
+    let id_set: HashSet<String> = body.ids.into_iter().collect();
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let candidate_ids: Vec<String> = data
+        .users
+        .iter()
+        .filter(|u| match scope {
+            "selected" => id_set.contains(&u.id),
+            "unassigned" => !data
+                .resources
+                .iter()
+                .any(|r| r.allowed_user_ids.contains(&u.id)),
+            _ => false,
+        })
+        .map(|u| u.id.clone())
+        .collect();
+    let mut remove_ids = HashSet::new();
+    let mut skipped = 0usize;
+    for uid in candidate_ids {
+        let busy = occupied_assignment(&data, |a| a.user_id == uid);
+        if busy && !body.force {
+            skipped += 1;
+            continue;
+        }
+        if busy {
+            let indices: Vec<_> = data
+                .assignments
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.user_id == uid && a.occupied())
+                .map(|(i, _)| i)
+                .collect();
+            for index in indices {
+                retire_assignment(&state, &mut data, index, "用户已批量清理").await;
+            }
+        }
+        remove_ids.insert(uid);
+    }
+    data.users.retain(|u| !remove_ids.contains(&u.id));
+    for resource in &mut data.resources {
+        resource
+            .allowed_user_ids
+            .retain(|uid| !remove_ids.contains(uid));
+    }
+    data.access_links
+        .retain(|link| !remove_ids.contains(&link.user_id));
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    Json(json!({"deleted": remove_ids.len(), "skipped": skipped})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrantPair {
+    #[serde(alias = "resourceId")]
+    site_id: String,
+    user_id: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CleanupGrantsRequest {
+    #[serde(default)]
+    pairs: Vec<GrantPair>,
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    host_id: Option<String>,
+    #[serde(default)]
+    site_id: Option<String>,
+}
+
+async fn cleanup_grants(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CleanupGrantsRequest>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if body.pairs.is_empty()
+        && body.user_id.is_none()
+        && body.host_id.is_none()
+        && body.site_id.is_none()
+    {
+        return problem(StatusCode::BAD_REQUEST, "请指定要收回的访问链接范围");
+    }
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let mut targets: Vec<(String, String)> = Vec::new();
+    if !body.pairs.is_empty() {
+        for pair in body.pairs {
+            if !targets
+                .iter()
+                .any(|(s, u)| s == &pair.site_id && u == &pair.user_id)
+            {
+                targets.push((pair.site_id, pair.user_id));
+            }
+        }
+    } else {
+        for resource in &data.resources {
+            if let Some(host_id) = body.host_id.as_deref()
+                && resource.host_id != host_id
+            {
+                continue;
+            }
+            if let Some(site_id) = body.site_id.as_deref()
+                && resource.id != site_id
+            {
+                continue;
+            }
+            for user_id in &resource.allowed_user_ids {
+                if let Some(filter_user) = body.user_id.as_deref()
+                    && user_id != filter_user
+                {
+                    continue;
+                }
+                targets.push((resource.id.clone(), user_id.clone()));
+            }
+        }
+    }
+    let mut revoked = 0usize;
+    for (site_id, user_id) in targets {
+        let mut existed = false;
+        if let Some(resource) = data.resources.iter_mut().find(|r| r.id == site_id) {
+            let before = resource.allowed_user_ids.len();
+            resource.allowed_user_ids.retain(|id| id != &user_id);
+            existed |= resource.allowed_user_ids.len() < before;
+        }
+        let before_links = data.access_links.len();
+        data.access_links
+            .retain(|link| link.resource_id != site_id || link.user_id != user_id);
+        existed |= data.access_links.len() < before_links;
+        if existed {
+            revoked += 1;
+        }
+        let indices: Vec<_> = data
+            .assignments
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.resource_id == site_id && a.user_id == user_id && a.occupied())
+            .map(|(i, _)| i)
+            .collect();
+        for index in indices {
+            retire_assignment(&state, &mut data, index, "网址使用权已批量收回").await;
+        }
+    }
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    Json(json!({"revoked": revoked})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2336,6 +2815,160 @@ async fn grant(
         return error;
     }
     Json(json!({"accessUrl": access_url(&state.config, &token)})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchGrantRequest {
+    user_ids: Vec<String>,
+    #[serde(alias = "resourceIds")]
+    site_ids: Vec<String>,
+}
+
+async fn batch_grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BatchGrantRequest>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut user_ids = Vec::new();
+    for id in body.user_ids {
+        if !user_ids.contains(&id) {
+            user_ids.push(id);
+        }
+    }
+    let mut site_ids = Vec::new();
+    for id in body.site_ids {
+        if !site_ids.contains(&id) {
+            site_ids.push(id);
+        }
+    }
+    if user_ids.is_empty() || site_ids.is_empty() {
+        return problem(StatusCode::BAD_REQUEST, "请至少选择一个用户和一个网址");
+    }
+    if user_ids.len().saturating_mul(site_ids.len()) > 256 {
+        return problem(StatusCode::BAD_REQUEST, "单次批量分配不能超过 256 条链接");
+    }
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    if user_ids
+        .iter()
+        .any(|id| !data.users.iter().any(|user| &user.id == id))
+    {
+        return problem(StatusCode::BAD_REQUEST, "所选用户不存在，请刷新后重试");
+    }
+    for site_id in &site_ids {
+        let Some(resource) = data.resources.iter().find(|r| &r.id == site_id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if !resource.enabled {
+            return problem(
+                StatusCode::CONFLICT,
+                &format!("网址“{}”已停用，启用后才能分配", resource.name),
+            );
+        }
+    }
+    let mut created = Vec::new();
+    for site_id in &site_ids {
+        for user_id in &user_ids {
+            if let Some(resource) = data.resources.iter_mut().find(|r| &r.id == site_id)
+                && !resource.allowed_user_ids.contains(user_id)
+            {
+                resource.allowed_user_ids.push(user_id.clone());
+            }
+            let token = ensure_access_link(&mut data, site_id, user_id);
+            created.push(json!({
+                "userId": user_id,
+                "siteId": site_id,
+                "accessUrl": access_url(&state.config, &token),
+            }));
+        }
+    }
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    let count = created.len();
+    Json(json!({"created": created, "count": count})).into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseAllRequest {
+    host_id: Option<String>,
+}
+
+async fn release_all_assignments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<ReleaseAllRequest>>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let host_filter = body.and_then(|Json(req)| req.host_id);
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let timestamp = now();
+    let indices: Vec<_> = data
+        .assignments
+        .iter()
+        .enumerate()
+        .filter(|(_, assignment)| {
+            !assignment.terminal()
+                && host_filter
+                    .as_deref()
+                    .is_none_or(|host_id| assignment.host_id == host_id)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let mut rooms_to_close = Vec::new();
+    for &index in &indices {
+        let id = data.assignments[index].id.clone();
+        data.assignments[index].status = "releasing".into();
+        data.assignments[index].updated_at = timestamp;
+        data.assignments[index].error = None;
+        for command in &mut data.commands {
+            if command.assignment_id == id && command.kind == "create" {
+                command.done = true;
+            }
+        }
+        let assignment = data.assignments[index].clone();
+        if let Some(room_id) = assignment.room_id.clone() {
+            rooms_to_close.push(room_id);
+        }
+        queue_command(&mut data, &assignment, "release", None);
+    }
+    for room_id in rooms_to_close {
+        state.close_room(&room_id, "management-release").await;
+    }
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    Json(json!({"released": indices.len()})).into_response()
+}
+
+async fn prune_assignment_history(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let before = data.assignments.len();
+    data.assignments.retain(|assignment| !assignment.terminal());
+    let active_ids: HashSet<String> = data
+        .assignments
+        .iter()
+        .map(|assignment| assignment.id.clone())
+        .collect();
+    data.commands
+        .retain(|command| !command.done || active_ids.contains(&command.assignment_id));
+    let removed = before.saturating_sub(data.assignments.len());
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    Json(json!({"removed": removed})).into_response()
 }
 
 async fn revoke_grant(

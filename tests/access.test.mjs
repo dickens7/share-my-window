@@ -202,3 +202,112 @@ test('polling a failed launch returns its error instead of creating endless new 
   assert.equal((await ok('/api/manage/state')).assignments.length, before);
   assert.notEqual((await ok(openPath(link.url), {}, { token: null })).assignmentId, opened.assignmentId, 'explicitly reopening the URL retries a failed attempt');
 });
+
+test('batch grants, user rename, bulk release and history pruning enforce admin auth and atomicity', async () => {
+  const host = await ok('/api/manage/hosts', { name: 'Batch Browser' });
+  const u1 = await ok('/api/manage/users', { name: 'Batch User 1' });
+  const u2 = await ok('/api/manage/users', { name: 'Batch User 2' });
+  const s1 = await ok(`/api/manage/browsers/${host.id}/sites`, { name: 'Site One', url: origin + '/test-page?b=1', capacity: 2 });
+  const s2 = await ok(`/api/manage/browsers/${host.id}/sites`, { name: 'Site Two', url: origin + '/test-page?b=2', capacity: 2 });
+
+  assert.equal((await request(`/api/manage/users/${u1.id}`, { name: 'Hacked' }, { method: 'PATCH', token: u1.token })).status, 401);
+  assert.equal((await request(`/api/manage/users/${u1.id}`, { name: '   ' }, { method: 'PATCH' })).status, 400);
+  const renamed = await ok(`/api/manage/users/${u1.id}`, { name: 'Renamed User 1' }, { method: 'PATCH' });
+  assert.equal(renamed.name, 'Renamed User 1');
+  assert.equal(renamed.token, u1.token);
+
+  assert.equal((await request('/api/manage/grants/batch', { userIds: [u1.id], siteIds: [s1.id] }, { token: u1.token })).status, 401);
+  assert.equal((await request('/api/manage/grants/batch', { userIds: [], siteIds: [s1.id] })).status, 400);
+  const batch = await ok('/api/manage/grants/batch', { userIds: [u1.id, u2.id, u1.id], siteIds: [s1.id, s2.id] });
+  assert.equal(batch.count, 4);
+  assert.equal(batch.created.length, 4);
+  const repeat = await ok('/api/manage/grants/batch', { userIds: [u1.id, u2.id], siteIds: [s1.id, s2.id] });
+  assert.deepEqual(repeat.created, batch.created, 'batch grant must be idempotent for existing links');
+
+  await ok('/api/manage/hosts/poll', null, { token: host.token });
+  const opened = await ok(openPath(batch.created[0].accessUrl), {}, { token: null });
+  assert.equal(opened.status, 'queued');
+  assert.equal((await request('/api/manage/assignments/release-all', {}, { token: u1.token })).status, 401);
+  const released = await ok('/api/manage/assignments/release-all', { hostId: host.id });
+  assert.ok(released.released >= 1);
+  const poll = await ok('/api/manage/hosts/poll', null, { token: host.token });
+  for (const cmd of poll.commands.filter(c => c.type === 'release')) {
+    await ok('/api/manage/hosts/result', { commandId: cmd.id, assignmentId: cmd.assignmentId, ok: true, status: 'released' }, { token: host.token });
+  }
+
+  assert.equal((await request('/api/manage/assignments/prune', {}, { token: u1.token })).status, 401);
+  const pruned = await ok('/api/manage/assignments/prune', {});
+  assert.ok(pruned.removed >= 1);
+  const after = await ok('/api/manage/state');
+  assert.ok(after.assignments.every(a => !['released', 'failed'].includes(a.status)), 'pruning must remove terminal history records');
+
+  await ok(`/api/manage/resources/${s2.id}`, { enabled: false }, { method: 'PATCH' });
+  assert.equal((await request('/api/manage/grants/batch', { userIds: [u1.id], siteIds: [s1.id, s2.id] })).status, 409);
+});
+
+test('force delete and bulk cleanup cover browsers, websites, users and grants safely', async () => {
+  const h1 = await ok('/api/manage/hosts', { name: 'Cleanup Active Host' });
+  const hEmpty = await ok('/api/manage/hosts', { name: 'Cleanup Empty Host' });
+  const uActive = await ok('/api/manage/users', { name: 'Cleanup Active User' });
+  const uIdle = await ok('/api/manage/users', { name: 'Cleanup Idle User' });
+  const sActive = await ok(`/api/manage/browsers/${h1.id}/sites`, { name: 'Active Site', url: origin + '/test-page?c=1' });
+  const sDisabled = await ok(`/api/manage/browsers/${h1.id}/sites`, { name: 'Disabled Site', url: origin + '/test-page?c=2' });
+  await ok(`/api/manage/resources/${sDisabled.id}`, { enabled: false }, { method: 'PATCH' });
+  const grant = await ok('/api/manage/grants', { userId: uActive.id, browserId: h1.id, siteId: sActive.id });
+
+  // Non-admin cannot invoke any cleanup endpoint
+  for (const path of ['/api/manage/hosts/cleanup', '/api/manage/resources/cleanup', '/api/manage/users/cleanup', '/api/manage/grants/cleanup']) {
+    assert.equal((await request(path, {}, { token: uActive.token })).status, 401);
+  }
+
+  // Bring host online and create an active assignment
+  await ok('/api/manage/hosts/poll', null, { token: h1.token });
+  const opened = await ok(openPath(grant.accessUrl), {}, { token: null });
+  assert.equal(opened.status, 'queued');
+
+  // Without force, active host / site / user deletes still fail closed with 409
+  assert.equal((await request(`/api/manage/hosts/${h1.id}`, null, { method: 'DELETE' })).status, 409);
+  assert.equal((await request(`/api/manage/resources/${sActive.id}`, null, { method: 'DELETE' })).status, 409);
+  assert.equal((await request(`/api/manage/users/${uActive.id}`, null, { method: 'DELETE' })).status, 409);
+
+  // Scope cleanups remove empty host, disabled site, and unassigned user without touching active items
+  const emptyHosts = await ok('/api/manage/hosts/cleanup', { scope: 'empty', force: false });
+  assert.ok(emptyHosts.deleted >= 1);
+  assert.equal((await ok('/api/manage/state')).hosts.some(h => h.id === hEmpty.id), false);
+
+  const disabledRes = await ok('/api/manage/resources/cleanup', { scope: 'disabled', hostId: h1.id });
+  assert.equal(disabledRes.deleted, 1);
+  assert.equal((await ok('/api/manage/state')).resources.some(r => r.id === sDisabled.id), false);
+
+  const idleUsers = await ok('/api/manage/users/cleanup', { scope: 'unassigned', force: false });
+  assert.ok(idleUsers.deleted >= 1);
+  assert.equal((await ok('/api/manage/state')).users.some(u => u.id === uIdle.id), false);
+
+  // Batch grant cleanup revokes pairs and retires active sessions
+  const revoked = await ok('/api/manage/grants/cleanup', { pairs: [{ siteId: sActive.id, userId: uActive.id }] });
+  assert.equal(revoked.revoked, 1);
+  assert.equal((await request(openPath(grant.accessUrl), {}, { token: null })).status, 404);
+  const cleanupPoll = await ok('/api/manage/hosts/poll', null, { token: h1.token });
+  for (const cmd of cleanupPoll.commands.filter(c => c.type === 'release')) {
+    await ok('/api/manage/hosts/result', { commandId: cmd.id, assignmentId: cmd.assignmentId, ok: true, status: 'released' }, { token: h1.token });
+  }
+
+  // Re-grant and re-open, then verify ?force=true deletes an active user and an active host cleanly
+  const g2 = await ok('/api/manage/grants', { userId: uActive.id, browserId: h1.id, siteId: sActive.id });
+  const opened2 = await ok(openPath(g2.accessUrl), {}, { token: null });
+  assert.equal(opened2.status, 'queued');
+  assert.equal((await request(`/api/manage/users/${uActive.id}?force=true`, null, { method: 'DELETE' })).status, 204);
+  assert.equal((await ok('/api/manage/state')).users.some(u => u.id === uActive.id), false);
+
+  const poll2 = await ok('/api/manage/hosts/poll', null, { token: h1.token });
+  for (const cmd of poll2.commands.filter(c => c.type === 'release')) {
+    await ok('/api/manage/hosts/result', { commandId: cmd.id, assignmentId: cmd.assignmentId, ok: true, status: 'released' }, { token: h1.token });
+  }
+  const u3 = await ok('/api/manage/users', { name: 'Cleanup Force Host User' });
+  const g3 = await ok('/api/manage/grants', { userId: u3.id, browserId: h1.id, siteId: sActive.id });
+  await ok(openPath(g3.accessUrl), {}, { token: null });
+  assert.equal((await request(`/api/manage/hosts/${h1.id}?force=true`, null, { method: 'DELETE' })).status, 204);
+  const finalState = await ok('/api/manage/state');
+  assert.equal(finalState.hosts.some(h => h.id === h1.id), false);
+  assert.equal(finalState.resources.some(r => r.id === sActive.id), false);
+});

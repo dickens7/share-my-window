@@ -11,6 +11,8 @@
 - Restrict no-auth debugging to loopback, expire local management codes, bound management request bodies, and allow PATCH in the CORS contract.
 - Add a timeout for the first managed screencast frame and clean up deleted managed browser processes and runtime state.
 - Acknowledge managed capture geometry immediately, detect transposed video frames at the receiver, and retry same-size tab capture a limited number of times.
+- Optimize managed screencast (bounded JPEG + latest-frame pipelining), coalesce wheel bursts, decouple throttled surface inspection, and tune WebRTC encoding policy and static-page canvas keepalive.
+- Redesign the management console with sidebar navigation, live session monitoring, searchable AntBrowser/local discovery, batch grants, grouped link views, user rename, and force/bulk cleanup across browsers, websites, users, and grants.
 - Record independent server and extension versions in build metadata and verify them during source checks and packaging.
 
 
