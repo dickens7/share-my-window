@@ -16,6 +16,39 @@ fn now() -> u64 {
         .as_secs()
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct AntAutomationRunSummary {
+    #[serde(default)]
+    run_id: String,
+    script_id: String,
+    #[serde(default)]
+    script_name: String,
+    status: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    duration_ms: u64,
+    #[serde(default)]
+    finished_at: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct AntAutomationBinding {
+    script_id: String,
+    #[serde(default)]
+    script_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    params: Option<Value>,
+    #[serde(default)]
+    timeout_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_run: Option<AntAutomationRunSummary>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Identity {
@@ -34,6 +67,8 @@ struct Identity {
     local_managed: bool,
     #[serde(default)]
     ant_profile: Option<crate::ant_browser::Profile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ant_automation: Option<AntAutomationBinding>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -48,6 +83,8 @@ struct Resource {
     enabled: bool,
     #[serde(default)]
     allowed_user_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ant_automation: Option<AntAutomationBinding>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -749,6 +786,7 @@ fn identity_view(identity: &Identity, include_online: bool) -> Value {
             "localManaged": identity.local_managed,
             "provider": if identity.ant_profile.is_some() { "ant" } else if identity.local_managed { "local" } else { "manual" },
             "antProfile": identity.ant_profile,
+            "antAutomation": identity.ant_automation,
             "launchPath": identity.launch_path,
             "launchArgs": identity.launch_args,
             "launchConfigured": launch_configured(identity),
@@ -917,6 +955,9 @@ fn resource_view(
             .collect::<Vec<_>>()
     );
     if let Some(user_id) = user_id {
+        if let Some(object) = view.as_object_mut() {
+            object.remove("antAutomation");
+        }
         view["accessUrl"] = access_link(data, &resource.id, user_id)
             .map(|link| json!(access_url(config, &link.token)))
             .unwrap_or(Value::Null);
@@ -974,8 +1015,26 @@ pub(super) fn routes() -> Router<AppState> {
                 .options(preflight),
         )
         .route(
+            "/api/manage/ant/options",
+            get(ant_options).options(preflight),
+        )
+        .route(
+            "/api/manage/ant/automation/scripts",
+            get(ant_automation_scripts).options(preflight),
+        )
+        .route(
+            "/api/manage/ant/automation/runs",
+            get(ant_automation_runs).options(preflight),
+        )
+        .route(
             "/api/manage/ant/profiles",
-            get(ant_profiles).options(preflight),
+            get(ant_profiles)
+                .post(create_ant_profile)
+                .options(preflight),
+        )
+        .route(
+            "/api/manage/ant/profiles/{profile_id}",
+            delete(delete_ant_profile).options(preflight),
         )
         .route(
             "/api/manage/browsers/ant",
@@ -998,6 +1057,10 @@ pub(super) fn routes() -> Router<AppState> {
             patch(update_host).delete(delete_host).options(preflight),
         )
         .route(
+            "/api/manage/hosts/{id}/automation/run",
+            post(run_host_automation).options(preflight),
+        )
+        .route(
             "/api/manage/resources",
             post(create_resource).options(preflight),
         )
@@ -1010,6 +1073,10 @@ pub(super) fn routes() -> Router<AppState> {
             patch(update_resource)
                 .delete(delete_resource)
                 .options(preflight),
+        )
+        .route(
+            "/api/manage/resources/{id}/automation/run",
+            post(run_resource_automation).options(preflight),
         )
         .route("/api/manage/assignments", post(assign).options(preflight))
         .route(
@@ -1150,6 +1217,7 @@ async fn register(State(state): State<AppState>, Json(body): Json<Registration>)
         last_launch_at: 0,
         local_managed: false,
         ant_profile: None,
+        ant_automation: None,
     };
     let mut data = store.data.clone();
     data.hosts.push(host.clone());
@@ -1440,6 +1508,518 @@ async fn update_ant_settings(
     StatusCode::NO_CONTENT.into_response()
 }
 
+async fn ant_options(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let (settings, known_profiles) = {
+        let store = state.management.lock().await;
+        let known: Vec<_> = store
+            .data
+            .hosts
+            .iter()
+            .filter_map(|h| h.ant_profile.clone())
+            .collect();
+        (store.data.ant_browser.clone(), known)
+    };
+    let settings_copy = settings.clone();
+    let mut catalog = tokio::task::spawn_blocking(move || {
+        crate::ant_browser::read_catalog(&settings_copy, &known_profiles)
+    })
+    .await
+    .unwrap_or_default();
+    if !catalog.available
+        && let Ok(api) = crate::ant_browser::Api::new(&settings)
+        && let Ok(profiles) = api.profiles().await
+        && !profiles.is_empty()
+    {
+        let settings_copy = settings.clone();
+        catalog = tokio::task::spawn_blocking(move || {
+            crate::ant_browser::read_catalog(&settings_copy, &profiles)
+        })
+        .await
+        .unwrap_or_default();
+    }
+    Json(catalog).into_response()
+}
+
+fn sanitize_single_line(raw: &str) -> String {
+    raw.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn default_ant_register_name(profile_name: &str, hosts: &[Identity]) -> String {
+    let base_prefix = "Ant · ";
+    let mut base: String = format!("{base_prefix}{profile_name}")
+        .chars()
+        .take(90)
+        .collect();
+    base = base.trim().to_owned();
+    if base.is_empty() {
+        base = "Ant 实例".into();
+    }
+    if !hosts.iter().any(|h| h.name == base) {
+        return base;
+    }
+    for index in 2usize..=1000 {
+        let candidate = format!("{base} {index}");
+        if !hosts.iter().any(|h| h.name == candidate) {
+            return candidate;
+        }
+    }
+    format!("Ant · {}", &random_token()[..8])
+}
+
+fn normalize_ant_terms(items: Vec<String>) -> Result<Vec<String>, &'static str> {
+    let mut out = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
+            return Err("标签或关键字格式无效（单项不超过 64 字符且不含控制字符）");
+        }
+        if !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    if out.len() > 32 {
+        return Err("标签或关键字数量不能超过 32 项");
+    }
+    Ok(out)
+}
+
+fn normalize_ant_cli_args(items: Vec<String>, label: &str) -> Result<Vec<String>, String> {
+    const FORBIDDEN_PREFIXES: &[&str] = &[
+        "--user-data-dir",
+        "--profile-directory",
+        "--remote-debugging-port",
+        "--remote-debugging-address",
+        "--remote-debugging-pipe",
+        "--load-extension",
+        "--disable-extensions-except",
+        "--disable-extensions",
+        "--proxy-server",
+    ];
+    let mut out = Vec::new();
+    for raw in items {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.len() > 512
+            || trimmed.chars().any(char::is_control)
+            || !trimmed.starts_with("--")
+        {
+            return Err(format!("{label}必须以 -- 开头，且不包含控制字符"));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if FORBIDDEN_PREFIXES
+            .iter()
+            .any(|prefix| lower == *prefix || lower.starts_with(&format!("{prefix}=")))
+        {
+            return Err(format!("{label}不能覆盖托管或代理保留参数（{trimmed}）"));
+        }
+        out.push(trimmed.to_owned());
+    }
+    if out.len() > 32 {
+        return Err(format!("{label}数量不能超过 32 项"));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AntProfileCreateRequest {
+    profile_name: String,
+    #[serde(default = "default_enabled")]
+    register: bool,
+    #[serde(default)]
+    register_name: Option<String>,
+    #[serde(default)]
+    proxy_id: String,
+    #[serde(default)]
+    proxy_config: String,
+    #[serde(default)]
+    group_id: String,
+    #[serde(default)]
+    core_id: String,
+    #[serde(default)]
+    restore_last_session: String,
+    #[serde(default)]
+    memory_limit_mb: u32,
+    #[serde(default)]
+    launch_code: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(default)]
+    fingerprint_args: Vec<String>,
+    #[serde(default)]
+    launch_args: Vec<String>,
+}
+
+async fn create_ant_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AntProfileCreateRequest>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let profile_name = sanitize_single_line(&body.profile_name);
+    if !valid_name(&profile_name) {
+        return problem(StatusCode::BAD_REQUEST, "请输入有效的 Ant 实例名称");
+    }
+    let explicit_register_name = body
+        .register_name
+        .as_deref()
+        .map(sanitize_single_line)
+        .filter(|value| !value.is_empty());
+    if body.register
+        && let Some(ref name) = explicit_register_name
+        && !valid_name(name)
+    {
+        return problem(StatusCode::BAD_REQUEST, "控制台显示名称无效");
+    }
+    let proxy_id = body.proxy_id.trim().to_owned();
+    let proxy_config = body.proxy_config.trim().to_owned();
+    if proxy_id.len() > 128 || proxy_id.chars().any(char::is_control) {
+        return problem(StatusCode::BAD_REQUEST, "Ant 代理池 ID 无效");
+    }
+    if proxy_config.len() > 2048 || proxy_config.chars().any(char::is_control) {
+        return problem(StatusCode::BAD_REQUEST, "自定义代理地址无效");
+    }
+    if !proxy_id.is_empty() && !proxy_config.is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "请二选一：选择 Ant 代理池节点或填写自定义代理地址",
+        );
+    }
+    let group_id = body.group_id.trim().to_owned();
+    if group_id.len() > 128 || group_id.chars().any(char::is_control) {
+        return problem(StatusCode::BAD_REQUEST, "实例分组 ID 无效");
+    }
+    let core_id = body.core_id.trim().to_owned();
+    if core_id.len() > 128 || core_id.chars().any(char::is_control) {
+        return problem(StatusCode::BAD_REQUEST, "浏览器内核 ID 无效");
+    }
+    let restore_last_session = body.restore_last_session.trim().to_ascii_lowercase();
+    if !matches!(restore_last_session.as_str(), "" | "enabled" | "disabled") {
+        return problem(StatusCode::BAD_REQUEST, "历史标签恢复选项无效");
+    }
+    if body.memory_limit_mb > 65_536 {
+        return problem(StatusCode::BAD_REQUEST, "内存上限不能超过 65536 MB");
+    }
+    let launch_code = body.launch_code.trim().to_ascii_uppercase();
+    if !launch_code.is_empty() && !crate::ant_browser::valid_launch_code(&launch_code) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "启动码需为 4–32 位字母、数字、下划线或连字符",
+        );
+    }
+    let tags = match normalize_ant_terms(body.tags) {
+        Ok(items) => items,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, message),
+    };
+    let keywords = match normalize_ant_terms(body.keywords) {
+        Ok(items) => items,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, message),
+    };
+    let fingerprint_args = match normalize_ant_cli_args(body.fingerprint_args, "指纹参数") {
+        Ok(items) => items,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, &message),
+    };
+    let launch_args = match normalize_ant_cli_args(body.launch_args, "启动参数") {
+        Ok(items) => items,
+        Err(message) => return problem(StatusCode::BAD_REQUEST, &message),
+    };
+
+    let (mut settings, original_port) = {
+        let store = state.management.lock().await;
+        if body.register
+            && let Some(ref name) = explicit_register_name
+            && store.data.hosts.iter().any(|h| h.name == *name)
+        {
+            return problem(StatusCode::CONFLICT, "该名称已注册，请使用不同名称");
+        }
+        (store.data.ant_browser.clone(), store.data.ant_browser.port)
+    };
+
+    let api = match crate::ant_browser::Api::new(&settings) {
+        Ok(api) => api,
+        Err(error) => return problem(StatusCode::BAD_REQUEST, &error),
+    };
+    let input = crate::ant_browser::ProfileCreateInput {
+        profile_name: profile_name.clone(),
+        core_id,
+        restore_last_session,
+        fingerprint_args,
+        proxy_id,
+        proxy_config,
+        memory_limit_mb: body.memory_limit_mb,
+        launch_args,
+        tags,
+        keywords,
+        group_id,
+        launch_code,
+    };
+    let created = match api.create_profile(&input).await {
+        Ok(created) => created,
+        Err(crate::ant_browser::CreateError::BadRequest(msg)) => {
+            return problem(StatusCode::BAD_REQUEST, &msg);
+        }
+        Err(crate::ant_browser::CreateError::Conflict(msg)) => {
+            return problem(StatusCode::CONFLICT, &msg);
+        }
+        Err(crate::ant_browser::CreateError::Upstream(msg)) => {
+            return problem(StatusCode::BAD_GATEWAY, &msg);
+        }
+    };
+
+    let profile_summary = json!({
+        "profileId": created.profile.profile_id,
+        "profileName": created.profile.profile_name,
+        "running": created.profile.running,
+    });
+
+    if !body.register {
+        return (
+            StatusCode::CREATED,
+            Json(json!({
+                "created": true,
+                "registered": false,
+                "profile": profile_summary,
+                "launchCode": created.launch_code,
+                "host": Value::Null,
+            })),
+        )
+            .into_response();
+    }
+
+    if settings.executable_path.is_none() {
+        settings.executable_path =
+            tokio::task::spawn_blocking(crate::ant_browser::discover_executable)
+                .await
+                .ok()
+                .flatten();
+    }
+
+    let mut store = state.management.lock().await;
+    if store.data.ant_browser.port != original_port {
+        return (
+            StatusCode::CREATED,
+            Json(json!({
+                "created": true,
+                "registered": false,
+                "profile": profile_summary,
+                "launchCode": created.launch_code,
+                "host": Value::Null,
+                "warning": "Ant 实例已创建，但因连接端口发生变更未自动接入，请在环境列表中手动接入",
+            })),
+        )
+            .into_response();
+    }
+
+    let mut data = store.data.clone();
+    if data.hosts.iter().any(|h| {
+        h.ant_profile
+            .as_ref()
+            .is_some_and(|p| p.profile_id == created.profile.profile_id)
+    }) {
+        return (
+            StatusCode::CREATED,
+            Json(json!({
+                "created": true,
+                "registered": false,
+                "profile": profile_summary,
+                "launchCode": created.launch_code,
+                "host": Value::Null,
+                "warning": "Ant 实例已创建，但该环境 ID 已存在接入记录",
+            })),
+        )
+            .into_response();
+    }
+    let host_name = match explicit_register_name {
+        Some(name) => {
+            if data.hosts.iter().any(|h| h.name == name) {
+                return (
+                    StatusCode::CREATED,
+                    Json(json!({
+                        "created": true,
+                        "registered": false,
+                        "profile": profile_summary,
+                        "launchCode": created.launch_code,
+                        "host": Value::Null,
+                        "warning": "Ant 实例已创建，但所选显示名称已被占用，请在环境列表中手动接入",
+                    })),
+                )
+                    .into_response();
+            }
+            name
+        }
+        None => default_ant_register_name(&created.profile.profile_name, &data.hosts),
+    };
+
+    let host = Identity {
+        id: random_token(),
+        name: host_name,
+        token: random_token(),
+        last_seen: 0,
+        launch_path: None,
+        launch_args: Vec::new(),
+        last_launch_at: 0,
+        local_managed: false,
+        ant_profile: Some(created.profile),
+        ant_automation: None,
+    };
+    if data.ant_browser.executable_path.is_none() {
+        data.ant_browser.executable_path = settings.executable_path;
+    }
+    data.hosts.push(host.clone());
+    if let Err(error) = store.commit(data) {
+        return error;
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "created": true,
+            "registered": true,
+            "profile": profile_summary,
+            "launchCode": created.launch_code,
+            "host": identity_view(&host, true),
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DeleteAntProfileQuery {
+    #[serde(default)]
+    force: bool,
+    #[serde(default)]
+    stop_running: bool,
+}
+
+async fn delete_ant_profile(
+    State(state): State<AppState>,
+    Path(profile_id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<DeleteAntProfileQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !crate::ant_browser::valid_profile_id(&profile_id) {
+        return problem(StatusCode::BAD_REQUEST, "Ant 实例 ID 无效");
+    }
+
+    let settings = {
+        let store = state.management.lock().await;
+        let bound_ids: Vec<String> = store
+            .data
+            .hosts
+            .iter()
+            .filter(|h| {
+                h.ant_profile
+                    .as_ref()
+                    .is_some_and(|p| p.profile_id == profile_id)
+            })
+            .map(|h| h.id.clone())
+            .collect();
+        if !bound_ids.is_empty()
+            && !query.force
+            && occupied_assignment(&store.data, |a| bound_ids.contains(&a.host_id))
+        {
+            return problem(
+                StatusCode::CONFLICT,
+                "该 Ant 实例仍有运行中的共享会话，请先关闭会话或确认强制删除",
+            );
+        }
+        store.data.ant_browser.clone()
+    };
+
+    let api = match crate::ant_browser::Api::new(&settings) {
+        Ok(api) => api,
+        Err(error) => return problem(StatusCode::BAD_REQUEST, &error),
+    };
+    if let Err(error) = api.delete_profile(&profile_id, query.stop_running).await {
+        return match error {
+            crate::ant_browser::DeleteError::NotFound(msg) => problem(StatusCode::NOT_FOUND, &msg),
+            crate::ant_browser::DeleteError::Conflict(msg) => problem(StatusCode::CONFLICT, &msg),
+            crate::ant_browser::DeleteError::Upstream(msg) => {
+                problem(StatusCode::BAD_GATEWAY, &msg)
+            }
+        };
+    }
+
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let removed_hosts: Vec<Identity> = data
+        .hosts
+        .iter()
+        .filter(|h| {
+            h.ant_profile
+                .as_ref()
+                .is_some_and(|p| p.profile_id == profile_id)
+        })
+        .cloned()
+        .collect();
+    if !removed_hosts.is_empty() {
+        let remove_ids: HashSet<String> = removed_hosts.iter().map(|h| h.id.clone()).collect();
+        let active_indices: Vec<_> = data
+            .assignments
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| remove_ids.contains(&a.host_id) && a.occupied())
+            .map(|(i, _)| i)
+            .collect();
+        for index in active_indices {
+            retire_assignment(&state, &mut data, index, "Ant 实例已删除").await;
+        }
+        let resource_ids: HashSet<String> = data
+            .resources
+            .iter()
+            .filter(|r| remove_ids.contains(&r.host_id))
+            .map(|r| r.id.clone())
+            .collect();
+        data.hosts.retain(|h| !remove_ids.contains(&h.id));
+        data.resources.retain(|r| !remove_ids.contains(&r.host_id));
+        data.access_links
+            .retain(|link| !resource_ids.contains(&link.resource_id));
+        data.assignments
+            .retain(|a| !remove_ids.contains(&a.host_id));
+        data.commands.retain(|c| !remove_ids.contains(&c.host_id));
+        if let Err(error) = store.commit(data) {
+            return error;
+        }
+    }
+    drop(store);
+
+    for host in &removed_hosts {
+        cleanup_host_runtime(&state, host, true);
+    }
+
+    Json(json!({
+        "deleted": true,
+        "profileId": profile_id,
+        "unboundHosts": removed_hosts.len(),
+    }))
+    .into_response()
+}
+
 async fn ant_profiles(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if !is_admin(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -1544,6 +2124,7 @@ async fn register_ant(
         last_launch_at: 0,
         local_managed: false,
         ant_profile: Some(profile),
+        ant_automation: None,
     };
     data.ant_browser = settings;
     data.hosts.push(host.clone());
@@ -1599,6 +2180,7 @@ async fn register_browser(
         last_launch_at: 0,
         local_managed: true,
         ant_profile: None,
+        ant_automation: None,
     };
     data.hosts.push(browser.clone());
     if let Err(error) = store.commit(data) {
@@ -1640,10 +2222,76 @@ async fn create_site(
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+struct AntAutomationBindingInput {
+    script_id: String,
+    #[serde(default)]
+    script_name: String,
+    #[serde(default)]
+    params: Option<Value>,
+    #[serde(default)]
+    timeout_ms: u32,
+}
+
+fn validate_automation_params(params: Option<Value>) -> Result<Option<Value>, &'static str> {
+    match params {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(map)) => {
+            if map.is_empty() {
+                return Ok(None);
+            }
+            let value = Value::Object(map);
+            let encoded = serde_json::to_vec(&value).map_err(|_| "自动化脚本参数无效")?;
+            if encoded.len() > 16 * 1024 {
+                return Err("自动化脚本参数过大（不能超过 16 KB）");
+            }
+            Ok(Some(value))
+        }
+        Some(_) => Err("自动化脚本参数必须是 JSON 对象"),
+    }
+}
+
+fn normalize_automation_binding(
+    input: AntAutomationBindingInput,
+    previous: Option<&AntAutomationBinding>,
+) -> Result<AntAutomationBinding, &'static str> {
+    let script_id = input.script_id.trim();
+    if !crate::ant_browser::valid_script_id(script_id) {
+        return Err("自动化脚本 ID 无效");
+    }
+    let script_name = sanitize_single_line(&input.script_name);
+    if !script_name.is_empty() && script_name.chars().count() > 120 {
+        return Err("自动化脚本名称过长");
+    }
+    if input.timeout_ms != 0 && !(1_000..=1_800_000).contains(&input.timeout_ms) {
+        return Err("脚本超时时间需在 1 秒至 1800 秒之间");
+    }
+    let params = validate_automation_params(input.params)?;
+    let last_run = previous
+        .filter(|prev| prev.script_id == script_id)
+        .and_then(|prev| prev.last_run.clone());
+    Ok(AntAutomationBinding {
+        script_id: script_id.to_owned(),
+        script_name: if script_name.is_empty() {
+            script_id.to_owned()
+        } else {
+            script_name
+        },
+        params,
+        timeout_ms: input.timeout_ms,
+        last_run,
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct HostUpdate {
     name: Option<String>,
     launch_path: Option<String>,
     launch_args: Option<Vec<String>>,
+    #[serde(default)]
+    ant_automation: Option<AntAutomationBindingInput>,
+    #[serde(default)]
+    clear_ant_automation: bool,
 }
 
 async fn update_host(
@@ -1667,6 +2315,23 @@ async fn update_host(
             "Ant 环境的启动配置由 AntBrowser 管理",
         );
     }
+    if current.ant_profile.is_none() && (body.ant_automation.is_some() || body.clear_ant_automation)
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "仅 AntBrowser 实例支持绑定 Ant 自动化脚本",
+        );
+    }
+    let ant_automation = if body.clear_ant_automation {
+        None
+    } else if let Some(binding_input) = body.ant_automation {
+        match normalize_automation_binding(binding_input, current.ant_automation.as_ref()) {
+            Ok(binding) => Some(binding),
+            Err(message) => return problem(StatusCode::BAD_REQUEST, message),
+        }
+    } else {
+        current.ant_automation.clone()
+    };
     let name = body.name.unwrap_or_else(|| current.name.clone());
     let launch_path = body
         .launch_path
@@ -1684,11 +2349,317 @@ async fn update_host(
     data.hosts[index].name = name.trim().into();
     data.hosts[index].launch_path = launch_path;
     data.hosts[index].launch_args = launch_args;
+    data.hosts[index].ant_automation = ant_automation;
     let host = data.hosts[index].clone();
     if let Err(error) = store.commit(data) {
         return error;
     }
     identity_response(&host, true)
+}
+
+async fn ant_automation_scripts(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let settings = state.management.lock().await.data.ant_browser.clone();
+    let api = match crate::ant_browser::Api::new(&settings) {
+        Ok(api) => api,
+        Err(error) => return problem(StatusCode::BAD_REQUEST, &error),
+    };
+    match api.automation_scripts().await {
+        Ok(scripts) => Json(json!({ "scripts": scripts })).into_response(),
+        Err(crate::ant_browser::AutomationError::BadRequest(msg)) => {
+            problem(StatusCode::BAD_REQUEST, &msg)
+        }
+        Err(crate::ant_browser::AutomationError::Upstream(msg)) => {
+            problem(StatusCode::BAD_GATEWAY, &msg)
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct AutomationRunsQuery {
+    limit: Option<usize>,
+}
+
+async fn ant_automation_runs(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<AutomationRunsQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let settings = state.management.lock().await.data.ant_browser.clone();
+    let api = match crate::ant_browser::Api::new(&settings) {
+        Ok(api) => api,
+        Err(error) => return problem(StatusCode::BAD_REQUEST, &error),
+    };
+    let limit = query.limit.unwrap_or(20).clamp(1, 50);
+    match api.automation_runs(limit).await {
+        Ok(runs) => Json(json!({ "runs": runs })).into_response(),
+        Err(crate::ant_browser::AutomationError::BadRequest(msg)) => {
+            problem(StatusCode::BAD_REQUEST, &msg)
+        }
+        Err(crate::ant_browser::AutomationError::Upstream(msg)) => {
+            problem(StatusCode::BAD_GATEWAY, &msg)
+        }
+    }
+}
+
+struct AutomationRunGuard {
+    running: Arc<std::sync::Mutex<HashSet<String>>>,
+    host_id: String,
+}
+
+impl Drop for AutomationRunGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.running.lock() {
+            guard.remove(&self.host_id);
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RunAntAutomationRequest {
+    #[serde(default)]
+    script_id: Option<String>,
+    #[serde(default)]
+    script_name: Option<String>,
+    #[serde(default)]
+    params: Option<Value>,
+    #[serde(default)]
+    timeout_ms: Option<u32>,
+}
+
+async fn execute_ant_automation(
+    state: AppState,
+    host: Identity,
+    resource_id: Option<String>,
+    fallback_binding: Option<AntAutomationBinding>,
+    body: RunAntAutomationRequest,
+) -> Response {
+    let Some(profile) = host.ant_profile.clone() else {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "仅 AntBrowser 实例支持执行 Ant 自动化脚本",
+        );
+    };
+    let (script_id, fallback_name, params, timeout_ms) = if let Some(raw_id) = body
+        .script_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !crate::ant_browser::valid_script_id(raw_id) {
+            return problem(StatusCode::BAD_REQUEST, "自动化脚本 ID 无效");
+        }
+        let same_binding = fallback_binding
+            .as_ref()
+            .filter(|binding| binding.script_id == raw_id);
+        let params = match body.params {
+            Some(raw) => match validate_automation_params(Some(raw)) {
+                Ok(value) => value,
+                Err(msg) => return problem(StatusCode::BAD_REQUEST, msg),
+            },
+            None => same_binding.and_then(|binding| binding.params.clone()),
+        };
+        let timeout_ms = body
+            .timeout_ms
+            .unwrap_or_else(|| same_binding.map_or(0, |binding| binding.timeout_ms));
+        let name = body
+            .script_name
+            .as_deref()
+            .map(sanitize_single_line)
+            .filter(|s| !s.is_empty())
+            .or_else(|| same_binding.map(|binding| binding.script_name.clone()))
+            .unwrap_or_else(|| raw_id.to_owned());
+        (raw_id.to_owned(), name, params, timeout_ms)
+    } else if let Some(binding) = fallback_binding {
+        let params = match body.params {
+            Some(raw) => match validate_automation_params(Some(raw)) {
+                Ok(value) => value,
+                Err(msg) => return problem(StatusCode::BAD_REQUEST, msg),
+            },
+            None => binding.params,
+        };
+        let timeout_ms = body.timeout_ms.unwrap_or(binding.timeout_ms);
+        (binding.script_id, binding.script_name, params, timeout_ms)
+    } else {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "当前尚未绑定 Ant 自动化脚本，请先选择并绑定脚本",
+        );
+    };
+    if timeout_ms != 0 && !(1_000..=1_800_000).contains(&timeout_ms) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "脚本超时时间需在 1 秒至 1800 秒之间",
+        );
+    }
+
+    {
+        let Ok(mut running) = state.ant_automation_running.lock() else {
+            return problem(StatusCode::INTERNAL_SERVER_ERROR, "自动化状态不可用");
+        };
+        if !running.insert(host.id.clone()) {
+            return problem(
+                StatusCode::CONFLICT,
+                "该 Ant 实例已有自动化脚本正在执行，请等待本次运行完成",
+            );
+        }
+    }
+    let _guard = AutomationRunGuard {
+        running: state.ant_automation_running.clone(),
+        host_id: host.id.clone(),
+    };
+
+    let settings = state.management.lock().await.data.ant_browser.clone();
+    let api = match crate::ant_browser::Api::new(&settings) {
+        Ok(api) => api,
+        Err(error) => return problem(StatusCode::BAD_REQUEST, &error),
+    };
+
+    // Best-effort extension pre-registration so if the script launches the profile,
+    // Share My Window's managed extension loads right away without needing a restart.
+    if let Ok(root) = prepare_extension(&state.config, &host) {
+        api.try_register_persistent_extension(&profile, &root.join("extension"))
+            .await;
+    }
+
+    let run = match api
+        .run_automation_script(&profile.profile_id, &script_id, params.as_ref(), timeout_ms)
+        .await
+    {
+        Ok(run) => run,
+        Err(crate::ant_browser::AutomationError::BadRequest(msg)) => {
+            return problem(StatusCode::BAD_REQUEST, &msg);
+        }
+        Err(crate::ant_browser::AutomationError::Upstream(msg)) => {
+            return problem(StatusCode::BAD_GATEWAY, &msg);
+        }
+    };
+
+    let summary = AntAutomationRunSummary {
+        run_id: run.id.clone(),
+        script_id: run.script_id.clone(),
+        script_name: if run.script_name.is_empty() {
+            fallback_name
+        } else {
+            run.script_name.clone()
+        },
+        status: run.status.clone(),
+        summary: run.summary.clone(),
+        error: run.error.clone(),
+        duration_ms: run.duration_ms,
+        finished_at: now(),
+    };
+
+    let mut store = state.management.lock().await;
+    let mut data = store.data.clone();
+    let mut changed = false;
+    if let Some(ref rid) = resource_id {
+        if let Some(resource) = data.resources.iter_mut().find(|r| r.id == *rid)
+            && let Some(ref mut binding) = resource.ant_automation
+            && binding.script_id == summary.script_id
+        {
+            if !summary.script_name.is_empty() {
+                binding.script_name = summary.script_name.clone();
+            }
+            binding.last_run = Some(summary.clone());
+            changed = true;
+        }
+    }
+    if !changed
+        && let Some(target_host) = data.hosts.iter_mut().find(|h| h.id == host.id)
+        && let Some(ref mut binding) = target_host.ant_automation
+        && binding.script_id == summary.script_id
+    {
+        if !summary.script_name.is_empty() {
+            binding.script_name = summary.script_name.clone();
+        }
+        binding.last_run = Some(summary.clone());
+        changed = true;
+    }
+    if changed && let Err(error) = store.commit(data) {
+        return error;
+    }
+
+    Json(json!({
+        "ok": summary.status.eq_ignore_ascii_case("success"),
+        "run": summary,
+    }))
+    .into_response()
+}
+
+async fn run_host_automation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<RunAntAutomationRequest>>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let host = {
+        let store = state.management.lock().await;
+        store.data.hosts.iter().find(|h| h.id == id).cloned()
+    };
+    let Some(host) = host else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let binding = host.ant_automation.clone();
+    execute_ant_automation(
+        state,
+        host,
+        None,
+        binding,
+        body.map(|Json(req)| req).unwrap_or_default(),
+    )
+    .await
+}
+
+async fn run_resource_automation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<RunAntAutomationRequest>>,
+) -> Response {
+    if !is_admin(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let found = {
+        let store = state.management.lock().await;
+        store
+            .data
+            .resources
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| {
+                store
+                    .data
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == r.host_id)
+                    .map(|h| (r.clone(), h.clone()))
+            })
+    };
+    let Some((resource, host)) = found else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let binding = resource
+        .ant_automation
+        .clone()
+        .or_else(|| host.ant_automation.clone());
+    execute_ant_automation(
+        state,
+        host,
+        Some(resource.id),
+        binding,
+        body.map(|Json(req)| req).unwrap_or_default(),
+    )
+    .await
 }
 
 fn identity_response(identity: &Identity, include_online: bool) -> Response {
@@ -1714,6 +2685,7 @@ async fn create_identity(state: AppState, headers: HeaderMap, body: Name, host: 
         last_launch_at: 0,
         local_managed: false,
         ant_profile: None,
+        ant_automation: None,
     };
     let mut item = item;
     item.local_managed = host && body.local_managed;
@@ -1814,6 +2786,7 @@ async fn create_resource(
         capacity: body.capacity,
         enabled: true,
         allowed_user_ids: body.allowed_user_ids,
+        ant_automation: None,
     };
     for user_id in &resource.allowed_user_ids {
         ensure_access_link(&mut data, &resource.id, user_id);
@@ -1834,6 +2807,10 @@ struct ResourceUpdate {
     capacity: Option<usize>,
     allowed_user_ids: Option<Vec<String>>,
     enabled: Option<bool>,
+    #[serde(default)]
+    ant_automation: Option<AntAutomationBindingInput>,
+    #[serde(default)]
+    clear_ant_automation: bool,
 }
 
 async fn update_resource(
@@ -1863,9 +2840,26 @@ async fn update_resource(
     if !valid_resource_fields(&name, &url, capacity) {
         return problem(StatusCode::BAD_REQUEST, "资源名称、HTTP(S) 地址或容量无效");
     }
-    if !data.hosts.iter().any(|host| host.id == host_id) {
+    let Some(target_host) = data.hosts.iter().find(|host| host.id == host_id) else {
         return problem(StatusCode::NOT_FOUND, "主机不存在");
+    };
+    let host_is_ant = target_host.ant_profile.is_some();
+    if !host_is_ant && body.ant_automation.is_some() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "仅 AntBrowser 实例下的网址支持绑定 Ant 自动化脚本",
+        );
     }
+    let ant_automation = if body.clear_ant_automation || !host_is_ant {
+        None
+    } else if let Some(binding_input) = body.ant_automation {
+        match normalize_automation_binding(binding_input, current.ant_automation.as_ref()) {
+            Ok(binding) => Some(binding),
+            Err(message) => return problem(StatusCode::BAD_REQUEST, message),
+        }
+    } else {
+        current.ant_automation.clone()
+    };
     if !valid_user_ids(&data, &allowed_user_ids) {
         return problem(StatusCode::BAD_REQUEST, "资源包含不存在的用户");
     }
@@ -1889,6 +2883,7 @@ async fn update_resource(
         capacity,
         enabled,
         allowed_user_ids,
+        ant_automation,
     };
     let allowed = data.resources[index].allowed_user_ids.clone();
     let revoke: Vec<_> = data
@@ -3516,6 +4511,7 @@ mod tests {
             last_launch_at: 0,
             local_managed: false,
             ant_profile: None,
+            ant_automation: None,
         });
         let resource = Resource {
             id: "resource".into(),
@@ -3525,6 +4521,7 @@ mod tests {
             capacity: 1,
             enabled: true,
             allowed_user_ids: vec!["user".into()],
+            ant_automation: None,
         };
         data.assignments.push(assignment(
             "assignment",

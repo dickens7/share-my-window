@@ -49,7 +49,16 @@
     scanning: false,
     antInitialized: false,
     antScanning: false,
+    antError: '',
     antProfiles: [],
+    antOptions: { available: false, proxies: [], groups: [], cores: [] },
+    antOptionsLoading: false,
+    antScripts: [],
+    antScriptsLoaded: false,
+    antScriptsLoading: false,
+    antScriptsError: '',
+    runningAutomationHosts: new Set(),
+    editingHostAutomation: new Set(),
     generation: 0,
     loading: null,
     busy: new Set(),
@@ -355,18 +364,22 @@
     if (state.antScanning || !state.authenticated || state.mode !== 'admin') return;
     const generation = state.generation;
     state.antScanning = true;
+    state.antError = '';
     $('#scan-ant').disabled = true;
     $('#ant-status').textContent = '正在读取 AntBrowser 环境…';
     try {
       const result = await api('/api/manage/ant/profiles');
       if (generation !== state.generation) return;
       state.antProfiles = result.profiles;
+      state.antError = '';
+      state.antScanning = false;
       renderAnt();
     } catch (error) {
       if (generation === state.generation) {
         state.antProfiles = [];
+        state.antError = error.message;
+        state.antScanning = false;
         renderAnt();
-        $('#ant-status').textContent = error.message;
       }
     } finally {
       state.antScanning = false;
@@ -425,15 +438,619 @@
         $('#register-dialog').showModal();
         form.elements.name.focus();
       }, 'button small ' + (registered ? 'quiet' : 'primary'));
-      card.append(node('span', 'A', 'browser-icon'), text, choose);
+      const delBtn = button('删除', () => deleteAntProfile(profile, registered), 'button small danger');
+      delBtn.title = '在 AntBrowser 中删除该实例（移入回收站）';
+      const cardActions = node('div', undefined, 'detected-actions');
+      cardActions.append(choose, delBtn);
+      card.append(node('span', 'A', 'browser-icon'), text, cardActions);
       list.append(card);
     }
-    if (state.antProfiles.length) {
+    if (state.antError) {
+      $('#ant-status').textContent = state.antError;
+    } else if (state.antProfiles.length) {
       $('#ant-status').textContent = `已连接 AntBrowser · 共 ${state.antProfiles.length} 个环境${shown !== state.antProfiles.length ? `（当前显示 ${shown} 个）` : ''}`;
+    } else if (!state.antScanning && state.antInitialized) {
+      $('#ant-status').textContent = '已连接 AntBrowser · 当前还没有任何实例';
     }
     if (!list.firstChild && state.antProfiles.length) {
       list.append(node('p', '没有匹配当前筛选条件的 Ant 环境。', 'empty'));
+    } else if (!list.firstChild && !state.antScanning && state.antInitialized && !state.antError) {
+      list.append(node('p', 'AntBrowser 中尚无实例，点击上方“＋ 新建 Ant 实例”即可直接创建。', 'empty'));
     }
+  }
+
+  function deleteAntProfile(profile, registeredHost) {
+    const profileId = profile?.profileId;
+    if (!profileId) return;
+    const host = registeredHost || state.data?.hosts?.find(h => h.antProfile?.profileId === profileId);
+    const displayName = profile.profileName || host?.name || profileId;
+    const dependent = host ? (state.data?.resources || []).filter(site => site.hostId === host.id).length : 0;
+    const activeCount = host
+      ? (state.data?.assignments || []).filter(a => activeStatuses.includes(a.status) && a.hostId === host.id).length
+      : 0;
+    const runningInAnt = Boolean(profile.running || host?.online);
+    const lines = [
+      `确认在 AntBrowser 中删除实例「${displayName}」？`,
+      '该实例会移入 AntBrowser 回收站（72 小时内可在 AntBrowser 中恢复）。',
+    ];
+    if (host) {
+      lines.push(`同时会移除控制台接入「${host.name}」${dependent ? `及其下 ${dependent} 个网址与访问链接` : ''}。`);
+    }
+    if (runningInAnt) {
+      lines.push('注意：该实例当前正在运行，确认后将先停止实例再删除。');
+    }
+    if (activeCount) {
+      lines.push(`注意：当前有 ${activeCount} 个运行中共享会话，确认后将强制关闭。`);
+    }
+    if (!confirm(lines.join('\n\n'))) return;
+    const runDelete = async (stopRunning) => {
+      const params = new URLSearchParams();
+      if (activeCount) params.set('force', 'true');
+      if (stopRunning) params.set('stopRunning', 'true');
+      const query = params.toString() ? `?${params.toString()}` : '';
+      return api(`/api/manage/ant/profiles/${encodeURIComponent(profileId)}${query}`, { method: 'DELETE' });
+    };
+    void action(
+      'delete-ant:' + profileId,
+      async () => {
+        let result;
+        try {
+          result = await runDelete(runningInAnt);
+        } catch (error) {
+          if (error.status === 409 && !runningInAnt && confirm(`Ant 实例「${displayName}」当前正在 AntBrowser 中运行。\n\n是否先停止该实例再删除（移入 Ant 回收站）？`)) {
+            result = await runDelete(true);
+          } else {
+            throw error;
+          }
+        }
+        if (state.antInitialized) await scanAnt();
+        return result;
+      },
+      `已删除 Ant 实例「${displayName}」（已移入 Ant 回收站）。`,
+    );
+  }
+
+  function splitTerms(text) {
+    const seen = new Set();
+    const out = [];
+    for (const part of String(text || '').split(/[,，\r\n]+/)) {
+      const trimmed = part.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+
+  function buildAcceptLanguage(lang) {
+    const primary = String(lang || '').trim();
+    if (!primary) return '';
+    const base = primary.split('-')[0];
+    if (base && base.toLowerCase() !== primary.toLowerCase()) {
+      return `${primary},${base};q=0.9`;
+    }
+    return primary;
+  }
+
+  function buildFingerprintArgs(form) {
+    const brand = form.elements.fpBrand.value.trim();
+    const platform = form.elements.fpPlatform.value.trim();
+    const lang = form.elements.fpLang.value.trim();
+    const timezone = form.elements.fpTimezone.value.trim();
+    if (!brand && !platform && !lang && !timezone) return [];
+    const args = [];
+    if (brand) args.push(`--fingerprint-brand=${brand}`);
+    if (platform) args.push(`--fingerprint-platform=${platform}`);
+    if (lang) {
+      args.push(`--lang=${lang}`);
+      const acceptLang = buildAcceptLanguage(lang);
+      if (acceptLang) args.push(`--accept-lang=${acceptLang}`);
+    }
+    if (timezone) args.push(`--timezone=${timezone}`);
+    args.push(
+      '--disable-non-proxied-udp',
+      '--fingerprinting-canvas-image-data-noise',
+      '--fingerprinting-client-rects-noise',
+    );
+    return args;
+  }
+
+  function renderAntOptions() {
+    const opts = state.antOptions || { available: false, proxies: [], groups: [], cores: [] };
+    const proxySelect = $('#ant-proxy-select');
+    const prevProxy = proxySelect.value;
+    proxySelect.replaceChildren();
+    const poolProxies = opts.proxies || [];
+    if (poolProxies.length) {
+      for (const proxy of poolProxies) {
+        const label = proxy.groupName
+          ? `[${proxy.groupName}] ${proxy.proxyName || proxy.proxyId}`
+          : (proxy.proxyName || proxy.proxyId);
+        proxySelect.add(new Option(label, proxy.proxyId));
+      }
+      if (poolProxies.some(p => p.proxyId === prevProxy)) {
+        proxySelect.value = prevProxy;
+      } else {
+        const firstNonDirect = poolProxies.find(p => p.proxyId !== '__direct__');
+        proxySelect.value = (firstNonDirect || poolProxies[0]).proxyId;
+      }
+    }
+
+    const groupSelect = $('#ant-group-select');
+    const prevGroup = groupSelect.value;
+    groupSelect.replaceChildren(new Option('未分组', ''));
+    const groups = opts.groups || [];
+    const groupById = new Map(groups.map(g => [g.groupId, g]));
+    const formatGroupName = group => {
+      const names = [group.groupName];
+      const visited = new Set([group.groupId]);
+      let parentId = group.parentId;
+      while (parentId && groupById.has(parentId) && !visited.has(parentId)) {
+        visited.add(parentId);
+        const parent = groupById.get(parentId);
+        names.unshift(parent.groupName);
+        parentId = parent.parentId;
+      }
+      return names.join(' / ');
+    };
+    for (const group of groups) {
+      groupSelect.add(new Option(formatGroupName(group), group.groupId));
+    }
+    if (groups.some(g => g.groupId === prevGroup)) groupSelect.value = prevGroup;
+
+    const coreSelect = $('#ant-core-select');
+    const prevCore = coreSelect.value;
+    const cores = opts.cores || [];
+    const defaultCore = cores.find(c => c.isDefault);
+    coreSelect.replaceChildren(new Option(defaultCore ? `跟随 Ant 默认内核（${defaultCore.coreName}）` : '跟随 Ant 默认内核', ''));
+    for (const core of cores) {
+      coreSelect.add(new Option(core.coreName || core.coreId, core.coreId));
+    }
+    if (cores.some(c => c.coreId === prevCore)) coreSelect.value = prevCore;
+
+    const status = $('#ant-options-status');
+    if (state.antOptionsLoading) {
+      status.textContent = '正在读取 AntBrowser 代理池、分组与内核列表…';
+    } else if (opts.available) {
+      status.textContent = `已读取 Ant 配置：${poolProxies.length} 个代理节点 · ${groups.length} 个分组 · ${cores.length} 个内核。`;
+    } else {
+      status.textContent = '未读取到本机 Ant 数据库目录，创建时将使用 Ant 默认内核，也可直接填写自定义代理地址。';
+    }
+    syncCreateAntUi();
+  }
+
+  function parseOptionalJsonObject(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return { ok: true, value: null };
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: '覆盖参数必须是 JSON 对象，例如 {"env":"prod"}' };
+      }
+      return { ok: true, value: Object.keys(parsed).length ? parsed : null };
+    } catch {
+      return { ok: false, error: '覆盖参数 JSON 格式无效，请检查括号与引号' };
+    }
+  }
+
+  function formatDuration(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    if (ms < 1000) return `${ms}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+
+  async function loadAntScripts(force = false) {
+    if (state.antScriptsLoading || !state.authenticated || state.mode !== 'admin') return;
+    if (state.antScriptsLoaded && !force) return;
+    const generation = state.generation;
+    state.antScriptsLoading = true;
+    const refreshBtn = $('#refresh-ant-scripts');
+    if (refreshBtn) refreshBtn.disabled = true;
+    const activeBrowser = state.data?.hosts?.find(h => h.id === state.browserId);
+    if (activeBrowser?.antProfile) renderAntAutomation(activeBrowser, true);
+    try {
+      const result = await api('/api/manage/ant/automation/scripts');
+      if (generation !== state.generation) return;
+      state.antScripts = Array.isArray(result?.scripts) ? result.scripts : [];
+      state.antScriptsError = '';
+      state.antScriptsLoaded = true;
+    } catch (error) {
+      if (generation !== state.generation) return;
+      state.antScripts = [];
+      state.antScriptsError = error.message;
+      state.antScriptsLoaded = true;
+    } finally {
+      if (generation === state.generation) {
+        state.antScriptsLoading = false;
+        if (refreshBtn) refreshBtn.disabled = false;
+        const currentBrowser = state.data?.hosts?.find(h => h.id === state.browserId);
+        if (currentBrowser?.antProfile) {
+          renderAntAutomation(currentBrowser, true);
+          renderBrowser();
+        }
+      }
+    }
+  }
+
+  async function runAntAutomationTarget({ hostId, resourceId = null, scriptId = null, scriptName = null, params = undefined, timeoutMs = undefined, label = '' }) {
+    if (state.runningAutomationHosts.has(hostId)) {
+      notice('该 Ant 实例已有自动化脚本正在执行，请稍候。', true);
+      return;
+    }
+    const generation = state.generation;
+    state.runningAutomationHosts.add(hostId);
+    if (state.data) renderBrowser();
+    const path = resourceId
+      ? `/api/manage/resources/${resourceId}/automation/run`
+      : `/api/manage/hosts/${hostId}/automation/run`;
+    const body = {};
+    if (scriptId) body.scriptId = scriptId;
+    if (scriptName) body.scriptName = scriptName;
+    if (params !== undefined && params !== null) body.params = params;
+    if (Number.isInteger(timeoutMs) && timeoutMs > 0) body.timeoutMs = timeoutMs;
+    try {
+      const result = await post(path, body);
+      if (generation !== state.generation || !state.authenticated) return;
+      const run = result?.run;
+      const title = run?.scriptName || label || run?.scriptId || '自动化脚本';
+      const dur = formatDuration(run?.durationMs);
+      if (result?.ok) {
+        notice(`脚本「${title}」执行成功${dur ? `（${dur}）` : ''}${run?.summary ? `：${run.summary}` : '。'}`);
+      } else {
+        notice(`脚本「${title}」执行未成功：${run?.error || run?.summary || '请检查 AntBrowser 运行日志'}`, true);
+      }
+      await load(true);
+    } catch (error) {
+      if (generation === state.generation) notice(error.message, true);
+    } finally {
+      state.runningAutomationHosts.delete(hostId);
+      if (generation === state.generation && state.data) renderBrowser();
+    }
+  }
+
+  function populateScriptSelect(select, currentScriptId, currentScriptName, emptyLabel) {
+    const previous = select.value;
+    select.replaceChildren(new Option(emptyLabel, ''));
+    const scripts = state.antScripts || [];
+    const seen = new Set();
+    for (const script of scripts) {
+      seen.add(script.id);
+      const suffix = [script.type, script.id].filter(Boolean).join(' · ');
+      select.add(new Option(suffix ? `${script.name}（${suffix}）` : script.name, script.id));
+    }
+    if (currentScriptId && !seen.has(currentScriptId)) {
+      select.add(new Option(`${currentScriptName || currentScriptId}（已绑定 · ${currentScriptId}）`, currentScriptId));
+    }
+    const desired = currentScriptId || previous;
+    if (desired && [...select.options].some(opt => opt.value === desired)) {
+      select.value = desired;
+    }
+  }
+
+  function renderAntAutomation(browser, force = false) {
+    const section = $('#ant-automation-section');
+    const body = $('#ant-automation-body');
+    const badge = $('#ant-automation-badge');
+    if (!section || !body) return;
+    if (!browser?.antProfile) {
+      section.hidden = true;
+      return;
+    }
+    section.hidden = false;
+    if (!state.antScriptsLoaded && !state.antScriptsLoading) {
+      void loadAntScripts(false);
+    }
+    const binding = browser.antAutomation || null;
+    const isRunning = state.runningAutomationHosts.has(browser.id);
+    const isEditing = !binding || state.editingHostAutomation.has(browser.id);
+    badge.textContent = isRunning
+      ? '执行中…'
+      : binding
+        ? `已绑定：${binding.scriptName || binding.scriptId}`
+        : '未绑定';
+
+    const renderKey = JSON.stringify({
+      id: browser.id,
+      binding,
+      isRunning,
+      isEditing,
+      loading: state.antScriptsLoading,
+      error: state.antScriptsError,
+      scripts: state.antScripts.map(s => `${s.id}:${s.name}:${(s.paramKeys || []).join(',')}`),
+    });
+    if (!force && body.dataset.renderKey === renderKey) return;
+    const activeEl = document.activeElement;
+    const typingInBody = Boolean(
+      activeEl &&
+      body.contains(activeEl) &&
+      ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName),
+    );
+    if (!force && body.dataset.browserId === browser.id && typingInBody) return;
+    body.dataset.browserId = browser.id;
+    body.dataset.renderKey = renderKey;
+    body.replaceChildren();
+
+    if (binding) {
+      const card = node('div', undefined, 'automation-card');
+      const head = node('div', undefined, 'section-heading compact');
+      const info = node('div');
+      info.append(
+        node('strong', binding.scriptName || binding.scriptId),
+        node(
+          'small',
+          `脚本 ID: ${binding.scriptId} · 超时 ${binding.timeoutMs ? `${Math.round(binding.timeoutMs / 1000)}s` : '默认 120s'} · ${binding.params ? '已配置覆盖参数' : '沿用 Ant 脚本默认参数'}`,
+          'muted',
+        ),
+      );
+      const actions = node('div', undefined, 'form-actions');
+      const runBtn = button(
+        isRunning ? '执行中…' : '▶ 一键执行',
+        () => void runAntAutomationTarget({ hostId: browser.id, label: binding.scriptName || binding.scriptId }),
+        'button primary small',
+      );
+      runBtn.disabled = isRunning;
+      const editBtn = button(
+        isEditing ? '收起设置' : '修改绑定',
+        () => {
+          if (state.editingHostAutomation.has(browser.id)) state.editingHostAutomation.delete(browser.id);
+          else state.editingHostAutomation.add(browser.id);
+          renderAntAutomation(browser, true);
+        },
+        'button quiet small',
+      );
+      const unbindBtn = button(
+        '解绑',
+        () => {
+          if (!confirm(`解除「${browser.name}」与脚本「${binding.scriptName || binding.scriptId}」的绑定？不会删除 AntBrowser 中的原脚本。`)) return;
+          void action('unbind-auto:' + browser.id, async () => {
+            await patch('/api/manage/hosts/' + browser.id, { clearAntAutomation: true });
+            state.editingHostAutomation.delete(browser.id);
+          }, '已解除自动化脚本绑定。');
+        },
+        'button small danger',
+      );
+      unbindBtn.disabled = isRunning;
+      actions.append(runBtn, editBtn, unbindBtn);
+      head.append(info, actions);
+      card.append(head);
+
+      if (binding.lastRun) {
+        const last = binding.lastRun;
+        const ok = String(last.status || '').toLowerCase() === 'success';
+        const runRow = node('div', undefined, 'automation-last-run');
+        runRow.append(
+          node('span', ok ? '最近成功' : '最近失败', 'status ' + (ok ? 'ready' : 'failed')),
+          node('small', `${formatTime(last.finishedAt)}${last.durationMs ? ` · 耗时 ${formatDuration(last.durationMs)}` : ''}`, 'muted'),
+        );
+        if (last.summary) runRow.append(node('small', last.summary, 'automation-summary'));
+        if (last.error) runRow.append(node('small', last.error, 'assignment-error'));
+        card.append(runRow);
+      }
+      body.append(card);
+    }
+
+    if (isEditing) {
+      const form = node('form', undefined, 'automation-bind-form');
+      const statusText = state.antScriptsLoading
+        ? '正在从本机 AntBrowser 读取自动化脚本列表…'
+        : state.antScriptsError
+          ? `未能读取 AntBrowser 脚本列表：${state.antScriptsError}（仍可手动填写脚本 ID 绑定）`
+          : state.antScripts.length
+            ? `已从 AntBrowser 读取 ${state.antScripts.length} 个自动化脚本，选择后可绑定或试运行。`
+            : 'AntBrowser 当前暂无可用自动化脚本；可先在 AntBrowser 中新建脚本后点击“刷新脚本”，或手动填写脚本 ID。';
+      form.append(node('p', statusText, 'muted status-line'));
+
+      const grid = node('div', undefined, 'edit-form');
+      const hasScripts = state.antScripts.length > 0;
+
+      const scriptLabel = node('label', 'AntBrowser 自动化脚本');
+      const scriptSelect = node('select');
+      scriptSelect.name = 'scriptId';
+      populateScriptSelect(
+        scriptSelect,
+        binding?.scriptId || '',
+        binding?.scriptName || '',
+        hasScripts ? '选择要绑定的 Ant 脚本…' : '暂无可选列表（请在下方手填脚本 ID）',
+      );
+      scriptLabel.append(scriptSelect);
+      grid.append(scriptLabel);
+
+      const timeoutLabel = node('label', '执行超时（秒，1–1800）');
+      const timeoutInput = node('input');
+      timeoutInput.name = 'timeoutSeconds';
+      timeoutInput.type = 'number';
+      timeoutInput.min = '1';
+      timeoutInput.max = '1800';
+      timeoutInput.value = String(binding?.timeoutMs ? Math.round(binding.timeoutMs / 1000) : 120);
+      timeoutLabel.append(timeoutInput);
+      grid.append(timeoutLabel);
+
+      const manualLabel = node('label', '手动脚本 ID（可选，未在列表显示时填写）');
+      manualLabel.className = 'full-span';
+      manualLabel.hidden = hasScripts;
+      const manualInput = node('input');
+      manualInput.name = 'manualScriptId';
+      manualInput.maxLength = 128;
+      manualInput.placeholder = '例如：login-amazon';
+      manualInput.value = !hasScripts ? (binding?.scriptId || '') : '';
+      manualLabel.append(manualInput);
+      grid.append(manualLabel);
+
+      const scriptHint = node('p', '', 'muted field-hint full-span');
+      const updateScriptHint = () => {
+        const chosen = state.antScripts.find(s => s.id === scriptSelect.value);
+        if (!chosen) {
+          scriptHint.textContent = '';
+          scriptHint.hidden = true;
+          return;
+        }
+        const parts = [];
+        if (chosen.description) parts.push(chosen.description);
+        if (chosen.paramKeys?.length) {
+          parts.push(`脚本内置参数键：${chosen.paramKeys.join(', ')}（敏感值保留在 AntBrowser，下方留空即直接沿用）`);
+        }
+        scriptHint.textContent = parts.join(' · ');
+        scriptHint.hidden = !parts.length;
+      };
+      scriptSelect.addEventListener('change', updateScriptHint);
+      updateScriptHint();
+      grid.append(scriptHint);
+
+      const paramsLabel = node('label', '覆盖参数 JSON（选填；留空则沿用 AntBrowser 脚本默认参数）');
+      paramsLabel.className = 'full-span';
+      const paramsInput = node('textarea');
+      paramsInput.name = 'paramsJson';
+      paramsInput.rows = 2;
+      paramsInput.placeholder = '留空推荐（直接用 Ant 脚本内置参数）；需要覆盖时填 JSON 对象，例如 {"loginUrl":"https://..."}';
+      paramsInput.value = binding?.params ? JSON.stringify(binding.params, null, 2) : '';
+      paramsLabel.append(paramsInput);
+      grid.append(paramsLabel);
+
+      form.append(grid);
+
+      const formError = node('p', '', 'inline-error');
+      formError.hidden = true;
+      form.append(formError);
+
+      const resolveDraft = () => {
+        const scriptId = (scriptSelect.value || manualInput.value || '').trim();
+        if (!scriptId) {
+          return { ok: false, error: '请选择或填写一个 AntBrowser 自动化脚本 ID' };
+        }
+        const parsedParams = parseOptionalJsonObject(paramsInput.value);
+        if (!parsedParams.ok) return parsedParams;
+        const seconds = Number(timeoutInput.value) || 120;
+        if (seconds < 1 || seconds > 1800) {
+          return { ok: false, error: '执行超时需在 1 至 1800 秒之间' };
+        }
+        const matched = state.antScripts.find(s => s.id === scriptId);
+        const scriptName = matched?.name || (binding?.scriptId === scriptId ? binding.scriptName : scriptId);
+        return {
+          ok: true,
+          scriptId,
+          scriptName,
+          params: parsedParams.value,
+          timeoutMs: Math.round(seconds * 1000),
+        };
+      };
+
+      const actions = node('div', undefined, 'form-actions');
+      const saveBtn = node('button', '保存绑定', 'button primary small');
+      saveBtn.type = 'submit';
+      const tryRunBtn = button(isRunning ? '执行中…' : '试运行一次', () => {
+        formError.hidden = true;
+        const draft = resolveDraft();
+        if (!draft.ok) {
+          formError.textContent = draft.error;
+          formError.hidden = false;
+          return;
+        }
+        void runAntAutomationTarget({
+          hostId: browser.id,
+          scriptId: draft.scriptId,
+          scriptName: draft.scriptName,
+          params: draft.params,
+          timeoutMs: draft.timeoutMs,
+          label: draft.scriptName,
+        });
+      }, 'button small');
+      tryRunBtn.disabled = isRunning;
+      actions.append(saveBtn, tryRunBtn);
+      if (binding) {
+        actions.append(button('取消', () => {
+          state.editingHostAutomation.delete(browser.id);
+          renderAntAutomation(browser, true);
+        }, 'button quiet small'));
+      }
+      form.append(actions);
+
+      form.addEventListener('submit', e => {
+        e.preventDefault();
+        formError.hidden = true;
+        const draft = resolveDraft();
+        if (!draft.ok) {
+          formError.textContent = draft.error;
+          formError.hidden = false;
+          return;
+        }
+        void action('bind-auto:' + browser.id, async () => {
+          if (document.activeElement && body.contains(document.activeElement)) document.activeElement.blur();
+          await patch('/api/manage/hosts/' + browser.id, {
+            antAutomation: {
+              scriptId: draft.scriptId,
+              scriptName: draft.scriptName,
+              params: draft.params,
+              timeoutMs: draft.timeoutMs,
+            },
+          });
+          state.editingHostAutomation.delete(browser.id);
+        }, `已绑定自动化脚本「${draft.scriptName}」。`);
+      });
+
+      body.append(form);
+    }
+  }
+
+  async function loadAntOptions() {
+    if (!state.authenticated || state.mode !== 'admin') return;
+    const generation = state.generation;
+    state.antOptionsLoading = true;
+    renderAntOptions();
+    try {
+      const result = await api('/api/manage/ant/options');
+      if (generation !== state.generation) return;
+      state.antOptions = {
+        available: Boolean(result?.available),
+        proxies: Array.isArray(result?.proxies) ? result.proxies : [],
+        groups: Array.isArray(result?.groups) ? result.groups : [],
+        cores: Array.isArray(result?.cores) ? result.cores : [],
+      };
+    } catch {
+      if (generation !== state.generation) return;
+      state.antOptions = { available: false, proxies: [], groups: [], cores: [] };
+    } finally {
+      if (generation === state.generation) {
+        state.antOptionsLoading = false;
+        renderAntOptions();
+      }
+    }
+  }
+
+  function syncCreateAntUi() {
+    const form = $('#create-ant-form');
+    if (!form) return;
+    const proxyMode = $('#ant-proxy-mode').value;
+    const hasPoolProxies = (state.antOptions?.proxies?.length || 0) > 0;
+    $('#ant-proxy-pool-wrap').hidden = proxyMode !== 'pool';
+    $('#ant-proxy-select-wrap').hidden = proxyMode !== 'pool' || !hasPoolProxies;
+    $('#ant-proxy-manual-wrap').hidden = proxyMode !== 'pool' || hasPoolProxies;
+    $('#ant-proxy-custom-wrap').hidden = proxyMode !== 'custom';
+
+    const register = $('#ant-create-register').checked;
+    $('#ant-register-name-wrap').hidden = !register;
+    $('#submit-create-ant').textContent = register ? '创建并接入' : '仅创建实例';
+
+    const profileName = form.elements.profileName.value.trim();
+    $('#ant-register-name').placeholder = profileName
+      ? `留空默认使用「Ant · ${profileName}」`
+      : '留空默认使用「Ant · 实例名称」';
+  }
+
+  function openCreateAnt() {
+    const discover = $('#discover-dialog');
+    if (discover.open) discover.close();
+    const form = $('#create-ant-form');
+    form.reset();
+    $('#ant-create-register').checked = true;
+    $('#ant-proxy-mode').value = 'direct';
+    $('#create-ant-advanced').open = false;
+    $('#create-ant-error').hidden = true;
+    syncCreateAntUi();
+    const dialog = $('#create-ant-dialog');
+    if (!dialog.open) dialog.showModal();
+    form.elements.profileName.focus();
+    void loadAntOptions();
   }
 
   function render() {
@@ -594,7 +1211,18 @@
     const deleteBrowserBtn = $('#delete-selected-browser');
     if (deleteBrowserBtn) {
       deleteBrowserBtn.textContent = browser.antProfile ? '移除接入' : '删除浏览器';
+      deleteBrowserBtn.className = browser.antProfile ? 'button quiet small' : 'button danger small';
       deleteBrowserBtn.onclick = () => remove('hosts', browser);
+    }
+    const deleteAntInstanceBtn = $('#delete-selected-ant-instance');
+    if (deleteAntInstanceBtn) {
+      deleteAntInstanceBtn.hidden = !browser.antProfile;
+      deleteAntInstanceBtn.onclick = browser.antProfile
+        ? () => {
+          const liveProfile = state.antProfiles.find(p => p.profileId === browser.antProfile.profileId);
+          deleteAntProfile(liveProfile || browser.antProfile, browser);
+        }
+        : null;
     }
 
     const settings = $('#browser-settings-content');
@@ -655,7 +1283,22 @@
       const actions = node('div', undefined, 'form-actions');
       const saveBtn = node('button', '保存配置', 'button primary small');
       saveBtn.type = 'submit';
-      actions.append(saveBtn, button(browser.antProfile ? '移除接入' : '删除浏览器', () => remove('hosts', browser), 'button small danger'));
+      actions.append(
+        saveBtn,
+        button(
+          browser.antProfile ? '移除接入' : '删除浏览器',
+          () => remove('hosts', browser),
+          browser.antProfile ? 'button small quiet' : 'button small danger',
+        ),
+      );
+      if (browser.antProfile) {
+        actions.append(
+          button('删除 Ant 实例', () => {
+            const liveProfile = state.antProfiles.find(p => p.profileId === browser.antProfile.profileId);
+            deleteAntProfile(liveProfile || browser.antProfile, browser);
+          }, 'button small danger'),
+        );
+      }
       form.append(actions);
 
       form.addEventListener('submit', e => {
@@ -672,6 +1315,8 @@
       });
       settings.append(form, node('small', '主机扩展连接密钥', 'muted'), secret(browser));
     }
+
+    renderAntAutomation(browser);
 
     const windows = browser.windows || [];
     const occurrences = new Map();
@@ -728,6 +1373,21 @@
       const title = node('div');
       title.append(node('strong', site.name), node('small', site.url, 'site-url'));
       const btnGroup = node('div', undefined, 'form-actions');
+      if (browser.antProfile && site.antAutomation) {
+        const hostRunning = state.runningAutomationHosts.has(browser.id);
+        const runSiteBtn = button(
+          hostRunning ? '执行中…' : '▶ 登录脚本',
+          () => void runAntAutomationTarget({
+            hostId: browser.id,
+            resourceId: site.id,
+            label: site.antAutomation.scriptName || site.antAutomation.scriptId,
+          }),
+          'button quiet small',
+        );
+        runSiteBtn.title = `一键在当前 Ant 实例运行脚本「${site.antAutomation.scriptName || site.antAutomation.scriptId}」`;
+        runSiteBtn.disabled = hostRunning;
+        btnGroup.append(runSiteBtn);
+      }
       const allocate = button('分配给用户', () => {
         navigate('grants');
         setAssignMode('single');
@@ -746,14 +1406,30 @@
         node('span', `${site.allowedUserIds.length} 位用户已分配`, 'count-chip'),
         node('span', `活跃会话 ${activeForSite} / ${site.capacity}`, 'count-chip'),
       );
+      if (browser.antProfile && site.antAutomation) {
+        metaRow.append(node('span', `脚本：${site.antAutomation.scriptName || site.antAutomation.scriptId}`, 'count-chip'));
+        if (site.antAutomation.lastRun) {
+          const ok = String(site.antAutomation.lastRun.status || '').toLowerCase() === 'success';
+          metaRow.append(node('span', ok ? '脚本上次成功' : '脚本上次失败', 'status ' + (ok ? 'ready' : 'failed')));
+        }
+      }
       row.append(heading, metaRow);
 
       const preserved = preservedEditors.get(site.id);
       if (preserved) {
+        const existingScriptSelect = preserved.querySelector('select[name=antScriptId]');
+        if (existingScriptSelect && browser.antProfile) {
+          populateScriptSelect(
+            existingScriptSelect,
+            existingScriptSelect.value || site.antAutomation?.scriptId || '',
+            site.antAutomation?.scriptName || '',
+            '不单独绑定（沿用实例默认脚本）',
+          );
+        }
         row.append(preserved);
       } else {
         const details = node('details', undefined, 'site-edit');
-        details.append(node('summary', '编辑网址与并发设置'));
+        details.append(node('summary', browser.antProfile ? '编辑网址、并发与自动化脚本' : '编辑网址与并发设置'));
         const form = node('form', undefined, 'edit-form');
         const lName = node('label', '网站名称');
         const iName = node('input'); iName.name = 'name'; iName.maxLength = 80; iName.required = true; iName.value = site.name; lName.append(iName);
@@ -764,18 +1440,59 @@
         const lEnabled = node('label', undefined, 'toggle');
         const iEnabled = node('input'); iEnabled.name = 'enabled'; iEnabled.type = 'checkbox'; iEnabled.checked = site.enabled !== false;
         lEnabled.append(iEnabled, document.createTextNode('启用网址（停用会立即关闭当前会话）'));
+        form.append(lName, lUrl, lCap);
+        if (browser.antProfile) {
+          const lScript = node('label', '网址专属 Ant 自动化脚本（选填）');
+          const sScript = node('select');
+          sScript.name = 'antScriptId';
+          populateScriptSelect(
+            sScript,
+            site.antAutomation?.scriptId || '',
+            site.antAutomation?.scriptName || '',
+            '不单独绑定（沿用实例默认脚本）',
+          );
+          lScript.append(sScript);
+          const lParams = node('label', '脚本覆盖参数 JSON（选填，留空沿用脚本默认）');
+          lParams.className = 'full-span';
+          const tParams = node('textarea');
+          tParams.name = 'antParamsJson';
+          tParams.rows = 2;
+          tParams.placeholder = '留空沿用 AntBrowser 脚本默认参数';
+          tParams.value = site.antAutomation?.params ? JSON.stringify(site.antAutomation.params, null, 2) : '';
+          lParams.append(tParams);
+          form.append(lScript, lParams);
+        }
         const formActions = node('div', undefined, 'form-actions');
         const save = node('button', '保存修改', 'button small primary'); save.type = 'submit';
         formActions.append(save, button('删除网址', () => remove('resources', site), 'button small danger'));
-        form.append(lName, lUrl, lCap, lEnabled, formActions);
+        form.append(lEnabled, formActions);
         form.addEventListener('submit', e => {
           e.preventDefault();
-          void action('site:' + site.id, () => patch('/api/manage/resources/' + site.id, {
+          const payload = {
             name: form.elements.name.value,
             url: form.elements.url.value,
             capacity: Number(form.elements.capacity.value),
             enabled: form.elements.enabled.checked,
-          }), '网址配置已更新。');
+          };
+          if (browser.antProfile && form.elements.antScriptId) {
+            const scriptId = form.elements.antScriptId.value.trim();
+            if (scriptId) {
+              const parsed = parseOptionalJsonObject(form.elements.antParamsJson?.value || '');
+              if (!parsed.ok) {
+                notice(parsed.error, true);
+                return;
+              }
+              const matched = state.antScripts.find(s => s.id === scriptId);
+              payload.antAutomation = {
+                scriptId,
+                scriptName: matched?.name || (site.antAutomation?.scriptId === scriptId ? site.antAutomation.scriptName : scriptId),
+                params: parsed.value,
+              };
+            } else {
+              payload.clearAntAutomation = true;
+            }
+          }
+          void action('site:' + site.id, () => patch('/api/manage/resources/' + site.id, payload), '网址配置已更新。');
         });
         details.append(form);
         row.append(details);
@@ -1349,7 +2066,16 @@
     state.scanned = false;
     state.candidates = [];
     state.antInitialized = false;
+    state.antError = '';
     state.antProfiles = [];
+    state.antOptions = { available: false, proxies: [], groups: [], cores: [] };
+    state.antOptionsLoading = false;
+    state.antScripts = [];
+    state.antScriptsLoaded = false;
+    state.antScriptsLoading = false;
+    state.antScriptsError = '';
+    state.runningAutomationHosts.clear();
+    state.editingHostAutomation.clear();
     state.batchUsers.clear();
     state.batchSites.clear();
     state.browserBulk = false;
@@ -1365,6 +2091,7 @@
     $('#user-token-value').textContent = '';
     if ($('#register-dialog').open) $('#register-dialog').close();
     if ($('#discover-dialog').open) $('#discover-dialog').close();
+    if ($('#create-ant-dialog').open) $('#create-ant-dialog').close();
     $('#app-view').hidden = true;
     $('#login-view').hidden = false;
     $('#logout').hidden = true;
@@ -1382,6 +2109,15 @@
   $('#open-discover-side').onclick = () => openDiscover();
   $('#empty-open-discover').onclick = () => openDiscover();
   $('#close-discover').onclick = () => $('#discover-dialog').close();
+  $('#open-create-ant').onclick = () => openCreateAnt();
+  $('#empty-create-ant').onclick = () => openCreateAnt();
+  $('#discover-create-ant').onclick = () => openCreateAnt();
+  $('#close-create-ant').onclick = () => $('#create-ant-dialog').close();
+  $('#cancel-create-ant').onclick = () => $('#create-ant-dialog').close();
+  $('#refresh-ant-scripts').onclick = () => void loadAntScripts(true);
+  $('#ant-proxy-mode').addEventListener('change', () => syncCreateAntUi());
+  $('#ant-create-register').addEventListener('change', () => syncCreateAntUi());
+  $('#create-ant-form input[name=profileName]').addEventListener('input', () => syncCreateAntUi());
 
   // Browser & site cleanup actions
   $('#toggle-browser-bulk').onclick = () => {
@@ -1666,6 +2402,105 @@
   });
 
   $('#cancel-register').onclick = () => $('#register-dialog').close();
+  $('#create-ant-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const submit = $('#submit-create-ant');
+    const errorEl = $('#create-ant-error');
+    const generation = state.generation;
+    errorEl.hidden = true;
+
+    const profileName = form.elements.profileName.value.trim();
+    if (!profileName) {
+      errorEl.textContent = '请输入 Ant 实例名称';
+      errorEl.hidden = false;
+      form.elements.profileName.focus();
+      return;
+    }
+
+    const proxyMode = $('#ant-proxy-mode').value;
+    let proxyId = '';
+    let proxyConfig = '';
+    if (proxyMode === 'pool') {
+      const hasPoolProxies = (state.antOptions?.proxies?.length || 0) > 0;
+      proxyId = hasPoolProxies ? form.elements.proxyId.value.trim() : form.elements.manualProxyId.value.trim();
+      if (!proxyId) {
+        errorEl.textContent = '请选择或填写 Ant 代理池节点 ID';
+        errorEl.hidden = false;
+        return;
+      }
+    } else if (proxyMode === 'custom') {
+      proxyConfig = form.elements.proxyConfig.value.trim();
+      if (!proxyConfig) {
+        errorEl.textContent = '请输入自定义代理地址';
+        errorEl.hidden = false;
+        form.elements.proxyConfig.focus();
+        return;
+      }
+    }
+
+    const register = $('#ant-create-register').checked;
+    const payload = {
+      profileName,
+      register,
+      registerName: register ? form.elements.registerName.value.trim() : '',
+      proxyId,
+      proxyConfig,
+      groupId: form.elements.groupId.value.trim(),
+      coreId: form.elements.coreId.value.trim(),
+      tags: splitTerms(form.elements.tags.value),
+      keywords: splitTerms(form.elements.keywords.value),
+      launchCode: form.elements.launchCode.value.trim(),
+      restoreLastSession: form.elements.restoreLastSession.value.trim(),
+      memoryLimitMb: Math.max(0, Math.floor(Number(form.elements.memoryLimitMb.value) || 0)),
+      fingerprintArgs: buildFingerprintArgs(form),
+      launchArgs: form.elements.launchArgs.value
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean),
+    };
+
+    submit.disabled = true;
+    const originalText = submit.textContent;
+    submit.textContent = '正在创建…';
+    try {
+      const result = await post('/api/manage/ant/profiles', payload);
+      if (generation !== state.generation) return;
+      $('#create-ant-dialog').close();
+      form.reset();
+      if (result.registered && result.host) {
+        state.browserId = result.host.id;
+        $('#site-form').reset();
+        $('#browser-settings').open = false;
+        navigate('browsers');
+        await load(true);
+        if (state.antInitialized) void scanAnt();
+        if (generation === state.generation && state.authenticated) {
+          notice(`已创建并接入 Ant 实例「${result.host.name}」，现在可以为它添加网址。`);
+          $('#site-form input')?.focus();
+        }
+      } else {
+        await load(true);
+        if (generation !== state.generation || !state.authenticated) return;
+        if (result.warning) {
+          notice(result.warning, true);
+        } else {
+          const createdName = result.profile?.profileName || profileName;
+          notice(`已在 AntBrowser 中创建实例「${createdName}」。`);
+        }
+        openDiscover('ant');
+        void scanAnt();
+      }
+    } catch (error) {
+      if (generation === state.generation) {
+        errorEl.textContent = error.message;
+        errorEl.hidden = false;
+      }
+    } finally {
+      submit.disabled = false;
+      syncCreateAntUi();
+    }
+  });
   $('#scan-ant').onclick = () => void scanAnt();
   $('#ant-settings-form').addEventListener('submit', async e => {
     e.preventDefault();

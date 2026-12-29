@@ -17,7 +17,7 @@ mod browsers;
 pub mod management;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -145,6 +145,7 @@ pub struct AppState {
     pub(crate) browser_children: Arc<std::sync::Mutex<HashMap<String, std::process::Child>>>,
     pub(crate) ant_tasks: Arc<std::sync::Mutex<HashMap<String, String>>>,
     pub(crate) ant_extension_ready: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    pub(crate) ant_automation_running: Arc<std::sync::Mutex<HashSet<String>>>,
     pub(crate) managed_windows: Arc<std::sync::Mutex<HashMap<String, ManagedWindowSnapshot>>>,
 }
 impl AppState {
@@ -158,6 +159,7 @@ impl AppState {
             browser_children: Arc::new(std::sync::Mutex::new(HashMap::new())),
             ant_tasks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             ant_extension_ready: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            ant_automation_running: Arc::new(std::sync::Mutex::new(HashSet::new())),
             managed_windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }

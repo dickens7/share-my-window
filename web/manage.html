@@ -76,6 +76,7 @@
             </div>
             <div class="header-actions">
               <button type="button" id="open-discover" class="button primary small mobile-add-btn">＋ 接入浏览器</button>
+              <button type="button" id="open-create-ant" class="button quiet small">＋ 新建 Ant 实例</button>
               <button type="button" id="refresh" class="button quiet small">刷新</button>
             </div>
           </header>
@@ -132,8 +133,11 @@
                 <div id="browser-empty" class="empty-state">
                   <span class="empty-mark">↗</span>
                   <h2>先接入一个浏览器或 Ant 环境</h2>
-                  <p>接入本机 Chrome / Edge 或已有 AntBrowser 环境，随后配置可分配的网址。</p>
-                  <button type="button" id="empty-open-discover" class="button primary">＋ 接入浏览器 / Ant 环境</button>
+                  <p>接入本机 Chrome / Edge 或已有 AntBrowser 环境，或直接新建一个独立 AntBrowser 实例。</p>
+                  <div class="form-actions">
+                    <button type="button" id="empty-open-discover" class="button primary">＋ 接入浏览器 / Ant 环境</button>
+                    <button type="button" id="empty-create-ant" class="button quiet">＋ 新建 Ant 实例</button>
+                  </div>
                 </div>
 
                 <div id="browser-workspace" hidden>
@@ -149,6 +153,7 @@
                     </div>
                     <div class="detail-actions">
                       <button type="button" id="delete-selected-browser" class="button danger small">删除浏览器</button>
+                      <button type="button" id="delete-selected-ant-instance" class="button danger small" hidden>删除 Ant 实例</button>
                     </div>
                   </div>
 
@@ -156,6 +161,20 @@
                     <summary>浏览器设置、启动参数与主机密钥</summary>
                     <div id="browser-settings-content"></div>
                   </details>
+
+                  <section id="ant-automation-section" class="ant-automation-section" hidden>
+                    <div class="section-heading compact">
+                      <div>
+                        <h3>自动化登录脚本</h3>
+                        <p class="muted">直接绑定 AntBrowser 中已有的自动化脚本，一键在该实例上执行登录并保留会话。</p>
+                      </div>
+                      <div class="toolbar-actions">
+                        <span id="ant-automation-badge" class="count-chip">未绑定</span>
+                        <button type="button" id="refresh-ant-scripts" class="button quiet small">刷新脚本</button>
+                      </div>
+                    </div>
+                    <div id="ant-automation-body"></div>
+                  </section>
 
                   <section class="current-windows">
                     <div class="section-heading compact">
@@ -407,7 +426,10 @@
           <button type="button" class="pill" data-ant-scope="unregistered">未接入</button>
           <button type="button" class="pill" data-ant-scope="registered">已接入</button>
         </div>
-        <button type="button" id="scan-ant" class="button quiet small">读取环境</button>
+        <div class="toolbar-actions">
+          <button type="button" id="scan-ant" class="button quiet small">读取环境</button>
+          <button type="button" id="discover-create-ant" class="button primary small">＋ 新建 Ant 实例</button>
+        </div>
       </div>
       <p id="ant-status" class="muted status-line" role="status">正在检测 AntBrowser…</p>
       <div id="ant-list" class="detected-list"></div>
@@ -445,6 +467,147 @@
       <div class="form-actions">
         <button type="button" class="button quiet" id="cancel-register">取消</button>
         <button class="button primary">确认接入</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="create-ant-dialog" class="create-ant-dialog">
+    <div class="dialog-header">
+      <div>
+        <div class="overline">NEW ANT INSTANCE</div>
+        <h2>新建 AntBrowser 实例</h2>
+        <p class="muted">直接调用本机 AntBrowser 创建独立指纹环境，默认自动接入控制台并立即配置网址。</p>
+      </div>
+      <button type="button" id="close-create-ant" class="icon-close" aria-label="关闭窗口">×</button>
+    </div>
+    <form id="create-ant-form">
+      <div class="create-ant-grid">
+        <label>实例名称
+          <input name="profileName" maxlength="80" required placeholder="例如：美区店铺-01">
+        </label>
+        <label>代理来源
+          <select name="proxyMode" id="ant-proxy-mode">
+            <option value="direct">直连（不走代理）</option>
+            <option value="pool">从 Ant 代理池选择</option>
+            <option value="custom">自定义代理地址</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="ant-proxy-pool-wrap" hidden>
+        <label id="ant-proxy-select-wrap">Ant 代理池节点
+          <select name="proxyId" id="ant-proxy-select"></select>
+        </label>
+        <label id="ant-proxy-manual-wrap" hidden>代理池 ID（未读取到本机代理池时可手动填写）
+          <input name="manualProxyId" maxlength="128" placeholder="例如：proxy-us-01">
+        </label>
+      </div>
+
+      <div id="ant-proxy-custom-wrap" hidden>
+        <label>自定义代理地址
+          <input name="proxyConfig" maxlength="2048" autocomplete="off" placeholder="例如：http://127.0.0.1:7890 或 socks5://user:pass@host:port">
+        </label>
+        <p class="muted field-hint">代理地址仅透传给本机 AntBrowser，不会保存在本控制台或日志中。</p>
+      </div>
+
+      <div class="create-ant-register-box">
+        <label class="toggle">
+          <input name="register" id="ant-create-register" type="checkbox" checked>
+          创建后立即接入本控制台（可直接添加网址并分配给用户）
+        </label>
+        <div id="ant-register-name-wrap">
+          <label>控制台显示名称（选填）
+            <input name="registerName" id="ant-register-name" maxlength="80" placeholder="留空默认使用「Ant · 实例名称」">
+          </label>
+        </div>
+      </div>
+
+      <details id="create-ant-advanced" class="settings">
+        <summary>高级配置（分组、标签、内核、指纹与启动参数）</summary>
+        <p id="ant-options-status" class="muted status-line"></p>
+        <div class="edit-form">
+          <label>实例分组
+            <select name="groupId" id="ant-group-select">
+              <option value="">未分组</option>
+            </select>
+          </label>
+          <label>浏览器内核
+            <select name="coreId" id="ant-core-select">
+              <option value="">跟随 Ant 默认内核</option>
+            </select>
+          </label>
+          <label>标签（逗号分隔）
+            <input name="tags" maxlength="200" placeholder="例如：电商, 北美">
+          </label>
+          <label>关键字（逗号分隔）
+            <input name="keywords" maxlength="200" placeholder="例如：buyer-01, checkout">
+          </label>
+          <label>自定义启动码（选填）
+            <input name="launchCode" maxlength="32" placeholder="留空自动生成（4-32位字母/数字/_/-）">
+          </label>
+          <label>历史标签恢复
+            <select name="restoreLastSession">
+              <option value="">跟随 Ant 默认</option>
+              <option value="enabled">开启：恢复历史标签</option>
+              <option value="disabled">关闭：不恢复历史标签</option>
+            </select>
+          </label>
+          <label>最大内存 MB（0 不限制）
+            <input name="memoryLimitMb" type="number" min="0" max="65536" step="128" value="0">
+          </label>
+          <label>指纹品牌
+            <select name="fpBrand">
+              <option value="">跟随 Ant 默认</option>
+              <option value="Chrome">Chrome</option>
+              <option value="Edge">Edge</option>
+              <option value="Opera">Opera</option>
+              <option value="Vivaldi">Vivaldi</option>
+            </select>
+          </label>
+          <label>模拟平台
+            <select name="fpPlatform">
+              <option value="">跟随 Ant 默认</option>
+              <option value="windows">Windows</option>
+              <option value="macos">macOS</option>
+              <option value="linux">Linux</option>
+            </select>
+          </label>
+          <label>浏览器语言
+            <select name="fpLang">
+              <option value="">跟随 Ant 默认</option>
+              <option value="zh-CN">中文 (zh-CN)</option>
+              <option value="zh-TW">繁體中文 (zh-TW)</option>
+              <option value="en-US">English US (en-US)</option>
+              <option value="en-GB">English UK (en-GB)</option>
+              <option value="ja-JP">日本語 (ja-JP)</option>
+              <option value="ko-KR">한국어 (ko-KR)</option>
+              <option value="de-DE">Deutsch (de-DE)</option>
+              <option value="fr-FR">Français (fr-FR)</option>
+            </select>
+          </label>
+          <label>时区
+            <select name="fpTimezone">
+              <option value="">跟随 Ant 默认</option>
+              <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
+              <option value="Asia/Hong_Kong">Asia/Hong_Kong (UTC+8)</option>
+              <option value="Asia/Singapore">Asia/Singapore (UTC+8)</option>
+              <option value="Asia/Tokyo">Asia/Tokyo (UTC+9)</option>
+              <option value="America/New_York">America/New_York (UTC-5)</option>
+              <option value="America/Los_Angeles">America/Los_Angeles (UTC-8)</option>
+              <option value="Europe/London">Europe/London (UTC+0)</option>
+              <option value="Europe/Berlin">Europe/Berlin (UTC+1)</option>
+            </select>
+          </label>
+          <label class="full-span">额外启动参数（每行一个以 -- 开头，选填）
+            <textarea name="launchArgs" rows="2" placeholder="例如：--window-size=1440,900"></textarea>
+          </label>
+        </div>
+      </details>
+
+      <p id="create-ant-error" class="inline-error" role="alert" hidden></p>
+      <div class="form-actions">
+        <button type="button" class="button quiet" id="cancel-create-ant">取消</button>
+        <button type="submit" id="submit-create-ant" class="button primary">创建并接入</button>
       </div>
     </form>
   </dialog>
