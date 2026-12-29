@@ -1358,7 +1358,6 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
             view["available"] = json!(resource_available(&store.data, resource));
             view["hostOnline"] = json!(host.is_some_and(host_online));
             view["hostLaunchConfigured"] = json!(host.is_some_and(launch_configured));
-            view["hostName"] = json!(host.map(|host| host.name.clone()).unwrap_or_default());
             view
         })
         .collect();

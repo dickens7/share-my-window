@@ -791,6 +791,8 @@ test('management console binds and triggers AntBrowser automation scripts secure
 
     const userMe = (await request('/api/manage/me', null, 'GET', user.token)).body;
     assert.equal(userMe.resources[0].antAutomation, undefined, 'regular users must never see automation bindings');
+    assert.equal(userMe.resources[0].hostName, undefined, 'regular users must never see instance names');
+    assert.ok(!JSON.stringify(userMe).includes(antHost.name), 'regular user payload must not leak instance name');
 
     const siteRun = await request(`/api/manage/resources/${site.id}/automation/run`, {});
     assert.equal(siteRun.status, 200);

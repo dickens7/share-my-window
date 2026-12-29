@@ -89,6 +89,8 @@ test('managed assignment moves from queue to ready and releases cleanly', async 
   assert.equal(linkedUserView.response.status, 200);
   assert.equal(linkedUserView.value.user.id, user.id);
   assert.deepEqual(userView.resources.map(item => item.id), [resource.id]);
+  assert.equal(userView.resources[0].hostName, undefined);
+  assert.ok(!JSON.stringify(userView).includes(host.name));
   const blocked = await json('/api/manage/assignments', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-swm-user-id': otherUser.id },

@@ -1862,7 +1862,13 @@
     );
     main.append(
       titleRow,
-      node('small', `${browser?.name || site?.hostName || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'muted'),
+      node(
+        'small',
+        admin
+          ? `${browser?.name || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`
+          : formatTime(session.updatedAt || session.createdAt),
+        'muted',
+      ),
     );
     const controls = node('div', undefined, 'form-actions');
     const url = session.accessUrl || site?.accessUrl || site?.accessLinks?.find(l => l.userId === session.userId)?.url;
@@ -1903,7 +1909,7 @@
           node('strong', site?.name || '已删除网址'),
           node('span', labels[session.status] || session.status, 'status ' + session.status),
         );
-        main.append(titleRow, node('small', `${site?.hostName || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'muted'));
+        main.append(titleRow, node('small', formatTime(session.updatedAt || session.createdAt), 'muted'));
         const controls = node('div', undefined, 'form-actions');
         if (site && site.enabled !== false) {
           controls.append(button('重新打开', () => action('reopen:' + session.id,
@@ -1962,7 +1968,7 @@
       meta.append(
         node('span', labels[session.status] || session.status, 'status ' + session.status),
         node('strong', `${user?.name || '用户'} · ${site?.name || '已删除网址'}`),
-        node('span', `${browser?.name || site?.hostName || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'history-sub'),
+        node('span', `${browser?.name || '浏览器'} · ${formatTime(session.updatedAt || session.createdAt)}`, 'history-sub'),
       );
       const controls = node('div', undefined, 'form-actions');
       if (site && site.enabled !== false) {
@@ -2002,7 +2008,7 @@
       const row = node('article', undefined, 'grant-card');
       const heading = node('div', undefined, 'section-heading compact');
       const info = node('div');
-      info.append(node('strong', site.name), node('small', site.hostName || '托管浏览器', 'muted'));
+      info.append(node('strong', site.name));
       heading.append(info, node('span', site.available === false ? '繁忙' : '可用', 'status ' + (site.available === false ? 'attention' : 'ready')));
       row.append(heading);
       if (site.accessUrl) {
