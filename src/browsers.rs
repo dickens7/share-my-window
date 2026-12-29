@@ -282,7 +282,8 @@ pub(crate) async fn enable_persistent_extension_at(
         .cloned()
         .unwrap_or_default();
     let expression = format!(
-        "(async()=>{{const all=await chrome.management.getAll();\
+        "(async()=>{{if(typeof chrome==='undefined'||!chrome.management?.getAll)return {{ready:false}};\
+        const all=await chrome.management.getAll();\
         const exact=all.find(x=>x.type==='extension'&&x.name=== {}&&x.version=== {}\
         &&(!{}.length||x.description=== {})\
         &&{}.every(p=>(x.hostPermissions||[]).includes(p)));\
@@ -290,10 +291,10 @@ pub(crate) async fn enable_persistent_extension_at(
         &&x.description?.startsWith('Share existing tabs independently (host ')\
         &&{}.every(p=>(x.hostPermissions||[]).includes(p)));\
         const item=exact||legacy;\
-        if(!item)return {{found:false}};\
+        if(!item)return {{ready:true,found:false}};\
         if(!item.enabled&&item.mayEnable)await chrome.management.setEnabled(item.id,true);\
         const current=await chrome.management.get(item.id);\
-        return {{found:true,enabled:current.enabled,id:item.id,stale:current.version!=={}}};}})()",
+        return {{ready:true,found:true,enabled:current.enabled,id:item.id,stale:current.version!=={}}};}})()",
         serde_json::to_string(name).unwrap(),
         serde_json::to_string(version).unwrap(),
         serde_json::to_string(description).unwrap(),
@@ -317,7 +318,7 @@ pub(crate) async fn enable_persistent_extension_at(
             None => {
                 let _ = browser_command(
                     &mut socket,
-                    16,
+                    106,
                     "Target.closeTarget",
                     json!({"targetId":target_id}),
                 )
@@ -328,7 +329,7 @@ pub(crate) async fn enable_persistent_extension_at(
         Err(error) => {
             let _ = browser_command(
                 &mut socket,
-                16,
+                106,
                 "Target.closeTarget",
                 json!({"targetId":target_id}),
             )
@@ -336,37 +337,44 @@ pub(crate) async fn enable_persistent_extension_at(
             return Err(error);
         }
     };
-    let result = browser_session_command(
-        &mut socket,
-        12,
-        "Runtime.evaluate",
-        json!({
-            "expression": expression,
-            "returnByValue": true,
-            "awaitPromise": true,
-            "userGesture": true
-        }),
-        Some(&session_id),
-    )
-    .await;
-    let result = match result {
-        Ok(value) => value,
-        Err(error) => {
-            let _ = browser_command(
-                &mut socket,
-                16,
-                "Target.closeTarget",
-                json!({"targetId":target_id}),
-            )
-            .await;
-            return Err(error);
+    let mut value = json!({"ready":false,"found":false});
+    for id in 12..42 {
+        let result = match browser_session_command(
+            &mut socket,
+            id,
+            "Runtime.evaluate",
+            json!({
+                "expression": expression,
+                "returnByValue": true,
+                "awaitPromise": true,
+                "userGesture": true
+            }),
+            Some(&session_id),
+        )
+        .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = browser_command(
+                    &mut socket,
+                    106,
+                    "Target.closeTarget",
+                    json!({"targetId":target_id}),
+                )
+                .await;
+                return Err(error);
+            }
+        };
+        if result.get("exceptionDetails").is_none() && result["result"]["value"]["ready"] == true {
+            value = result["result"]["value"].clone();
+            break;
         }
-    };
-    let mut value = result["result"]["value"].clone();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     if value["found"] == true && value["stale"] == true {
         if browser_command(
             &mut socket,
-            13,
+            101,
             "Extensions.uninstall",
             json!({"id":value["id"]}),
         )
@@ -375,56 +383,68 @@ pub(crate) async fn enable_persistent_extension_at(
         {
             let _ = browser_command(
                 &mut socket,
-                16,
+                106,
                 "Target.closeTarget",
                 json!({"targetId":target_id}),
             )
             .await;
             return Err("浏览器无法更新托管扩展，请重试".into());
         }
-        value = json!({"found":false});
+        value = json!({"ready":true,"found":false});
     }
     if value["found"] != true {
-        // A profile that was already running before registration has no way to
-        // see the persistent database change. Load that copy into the running
-        // browser so the user does not have to close and reopen the profile.
-        let loaded = match browser_command(
-            &mut socket,
-            14,
-            "Extensions.loadUnpacked",
-            json!({"path":extension.to_string_lossy()}),
-        )
-        .await
+        // If chrome.management was unavailable, inspect CDP extensions first so
+        // an already-loaded matching unpacked extension is not reloaded.
+        let mut already_loaded = None;
+        if value["ready"] != true
+            && let Ok(existing) =
+                browser_command(&mut socket, 102, "Extensions.getExtensions", json!({})).await
         {
-            Ok(value) => value,
-            Err(error) => {
+            let expected = extension.canonicalize().ok();
+            already_loaded = existing["extensions"].as_array().and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| {
+                        item["path"].as_str().is_some_and(|path| {
+                            expected.is_some() && Path::new(path).canonicalize().ok() == expected
+                        })
+                    })
+                    .and_then(|item| {
+                        Some((item["id"].as_str()?.to_owned(), item["enabled"] == true))
+                    })
+            });
+        }
+        if let Some((extension_id, enabled)) = already_loaded {
+            if !enabled
+                && let Err(error) = enable_managed_extension(&mut socket, &extension_id).await
+            {
                 let _ = browser_command(
                     &mut socket,
-                    16,
+                    106,
                     "Target.closeTarget",
                     json!({"targetId":target_id}),
                 )
                 .await;
                 return Err(error);
             }
-        };
-        let Some(extension_id) = loaded["id"].as_str() else {
-            let _ = browser_command(
+            value = json!({"found":true,"enabled":true});
+        } else {
+            // A profile that was already running before registration or running
+            // on a platform without persistent CRX auto-install needs the
+            // unpacked extension loaded via CDP.
+            let loaded = match browser_command(
                 &mut socket,
-                16,
-                "Target.closeTarget",
-                json!({"targetId":target_id}),
+                103,
+                "Extensions.loadUnpacked",
+                json!({"path":extension.to_string_lossy()}),
             )
-            .await;
-            return Err("浏览器未能加载托管扩展".into());
-        };
-        let loaded_state =
-            match browser_command(&mut socket, 15, "Extensions.getExtensions", json!({})).await {
+            .await
+            {
                 Ok(value) => value,
                 Err(error) => {
                     let _ = browser_command(
                         &mut socket,
-                        16,
+                        106,
                         "Target.closeTarget",
                         json!({"targetId":target_id}),
                     )
@@ -432,26 +452,59 @@ pub(crate) async fn enable_persistent_extension_at(
                     return Err(error);
                 }
             };
-        let enabled = loaded_state["extensions"].as_array().is_some_and(|items| {
-            items
-                .iter()
-                .any(|item| item["id"] == extension_id && item["enabled"] == true)
-        });
-        if !enabled && let Err(error) = enable_managed_extension(&mut socket, extension_id).await {
-            let _ = browser_command(
+            let Some(extension_id) = loaded["id"].as_str() else {
+                let _ = browser_command(
+                    &mut socket,
+                    106,
+                    "Target.closeTarget",
+                    json!({"targetId":target_id}),
+                )
+                .await;
+                return Err("浏览器未能加载托管扩展".into());
+            };
+            let loaded_state = match browser_command(
                 &mut socket,
-                16,
-                "Target.closeTarget",
-                json!({"targetId":target_id}),
+                104,
+                "Extensions.getExtensions",
+                json!({}),
             )
-            .await;
-            return Err(error);
+            .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = browser_command(
+                        &mut socket,
+                        106,
+                        "Target.closeTarget",
+                        json!({"targetId":target_id}),
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
+            let enabled = loaded_state["extensions"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["id"] == extension_id && item["enabled"] == true)
+            });
+            if !enabled
+                && let Err(error) = enable_managed_extension(&mut socket, extension_id).await
+            {
+                let _ = browser_command(
+                    &mut socket,
+                    106,
+                    "Target.closeTarget",
+                    json!({"targetId":target_id}),
+                )
+                .await;
+                return Err(error);
+            }
+            value = json!({"found":true,"enabled":true});
         }
-        value = json!({"found":true,"enabled":true});
     } else if value["enabled"] != true {
         let _ = browser_command(
             &mut socket,
-            16,
+            106,
             "Target.closeTarget",
             json!({"targetId":target_id}),
         )
@@ -460,7 +513,7 @@ pub(crate) async fn enable_persistent_extension_at(
     }
     let _ = browser_command(
         &mut socket,
-        16,
+        106,
         "Target.closeTarget",
         json!({"targetId":target_id}),
     )
@@ -728,6 +781,65 @@ mod tests {
         let target_id = create_extensions_target(&mut socket, 10).await.unwrap();
         assert_eq!(target_id, "bg-ext-target");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn enable_persistent_extension_waits_for_management_api_then_loads_unpacked() {
+        let root = std::env::temp_dir().join(format!("swm-persist-cdp-{}", crate::random_token()));
+        let extension = root.join("extension");
+        std::fs::create_dir_all(&extension).unwrap();
+        std::fs::write(
+            extension.join("manifest.json"),
+            r#"{"name":"Share My Window","version":"0.4.6","description":"managed","host_permissions":["http://127.0.0.1/*"]}"#,
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let responses = [
+                ("Target.createTarget", json!({"targetId":"ext-page"})),
+                ("Target.attachToTarget", json!({"sessionId":"ext-session"})),
+                (
+                    "Runtime.evaluate",
+                    json!({"result":{"value":{"ready":false}}}),
+                ),
+                (
+                    "Runtime.evaluate",
+                    json!({"result":{"value":{"ready":true,"found":false}}}),
+                ),
+                ("Extensions.loadUnpacked", json!({"id":"loaded-ext"})),
+                (
+                    "Extensions.getExtensions",
+                    json!({"extensions":[{"id":"loaded-ext","enabled":true}]}),
+                ),
+                ("Target.closeTarget", json!({"success":true})),
+            ];
+            for (expected_method, result) in responses {
+                let req: Value =
+                    serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
+                        .unwrap();
+                assert_eq!(req["method"], expected_method);
+                socket
+                    .send(tokio_tungstenite::tungstenite::Message::Text(
+                        json!({"id": req["id"], "result": result})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            enable_persistent_extension_at(port, "/devtools/browser/test", extension),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        server.await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

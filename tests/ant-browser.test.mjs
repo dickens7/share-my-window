@@ -130,7 +130,7 @@ test('Ant integration scopes profiles, protects credentials and deduplicates asy
     const extensionRows=extensionDb.prepare(
       'SELECT COUNT(*) AS count FROM browser_profile_extensions WHERE profile_id = ?'
     ).get('profile-A');
-    assert.equal(extensionRows.count,1);
+    assert.equal(extensionRows.count, process.platform === 'darwin' ? 0 : 1);
     extensionDb.close();
     finishLaunch();
     let failed;

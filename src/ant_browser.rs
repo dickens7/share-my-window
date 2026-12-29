@@ -864,6 +864,14 @@ impl Api {
     }
 
     pub async fn try_register_persistent_extension(&self, profile: &Profile, extension: &Path) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = extension;
+            if let Err(error) = self.clear_persistent_extension(profile).await {
+                eprintln!("AntBrowser macOS persistent extension cleanup skipped: {error}");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         if let Err(error) = self.register_persistent_extension(profile, extension).await {
             eprintln!("AntBrowser pre-automation extension registration skipped: {error}");
         }
@@ -950,6 +958,19 @@ impl Api {
                     .find(|profile| profile.profile_id == profile_id)
                     .ok_or("AntBrowser 未返回目标环境信息")?
             };
+        #[cfg(target_os = "macos")]
+        {
+            // AntBrowser's non-Windows persistent CRX installer invokes Chrome
+            // with `--install-extension` and no external-extension registry,
+            // which blocks startup for 20s and times out on macOS Chrome.
+            // Remove any stale Share My Window persistent binding here so the
+            // profile launches promptly, then load the unpacked extension over
+            // CDP below.
+            if let Err(error) = self.clear_persistent_extension(&profile).await {
+                eprintln!("AntBrowser macOS persistent extension cleanup deferred: {error}");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         if running {
             // Keep the extension available for the next profile restart too.
             // Ant may keep app.db locked while the profile is open; the
@@ -969,13 +990,25 @@ impl Api {
             .await
         {
             Ok(()) => Ok(()),
-            Err(error) if running => Err(format!(
-                "Ant 环境已在运行，但共享扩展未启用：{error}。为避免关闭当前窗口，服务不会自动重启环境；请在 AntBrowser 中为该环境启用共享扩展后重试"
-            )),
+            Err(error) if running => {
+                #[cfg(target_os = "macos")]
+                {
+                    Err(format!(
+                        "Ant 环境已在运行，但共享扩展未启用：{error}。为避免关闭当前窗口，服务不会自动重启环境；请在 AntBrowser 中关闭该环境后重试，由服务重新拉起并加载共享扩展"
+                    ))
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Err(format!(
+                        "Ant 环境已在运行，但共享扩展未启用：{error}。为避免关闭当前窗口，服务不会自动重启环境；请在 AntBrowser 中为该环境启用共享扩展后重试"
+                    ))
+                }
+            }
             Err(error) => Err(error),
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     async fn register_persistent_extension(
         &self,
         profile: &Profile,
@@ -996,6 +1029,21 @@ impl Api {
         .map_err(|_| "AntBrowser 扩展注册任务失败".to_string())?
     }
 
+    #[cfg(target_os = "macos")]
+    async fn clear_persistent_extension(&self, profile: &Profile) -> Result<(), String> {
+        let executable = configured_executable(&self.settings)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let data_root = profile_data_root(profile, &executable)?;
+        let database = data_root.join("app.db");
+        let profile_id = profile.profile_id.clone();
+        tokio::task::spawn_blocking(move || {
+            clear_managed_extension_in_database(&database, &profile_id)
+        })
+        .await
+        .map_err(|_| "AntBrowser 扩展清理任务失败".to_string())?
+    }
+
     async fn initialize_running(
         &self,
         profile_id: &str,
@@ -1014,12 +1062,6 @@ impl Api {
             .into_iter()
             .map(String::from)
             .collect::<Vec<_>>();
-            #[cfg(target_os = "macos")]
-            let launch_args = {
-                let mut launch_args = launch_args;
-                launch_args.push(format!("--load-extension={}", extension.display()));
-                launch_args
-            };
             body["launchArgs"] = json!(launch_args);
             body["startUrls"] = json!([startup]);
             body["skipDefaultStartUrls"] = json!(true);
@@ -1062,13 +1104,6 @@ impl Api {
             || url.fragment().is_some()
         {
             return Err("AntBrowser 调试连接必须属于当前本机环境".into());
-        }
-        #[cfg(target_os = "macos")]
-        if !running {
-            // Chrome on macOS does not expose the Extensions CDP domain. The
-            // extension was loaded with --load-extension above, so no dynamic
-            // CDP install step is needed here.
-            return Ok(());
         }
         tokio::time::timeout(
             Duration::from_secs(20),
@@ -1327,6 +1362,48 @@ fn read_core_options(connection: &Connection) -> Vec<CoreOption> {
     Vec::new()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn clear_managed_extension_in_database(database: &Path, profile_id: &str) -> Result<(), String> {
+    let database = database
+        .canonicalize()
+        .map_err(|_| "AntBrowser 数据库不存在")?;
+    let connection = Connection::open(database).map_err(|_| "无法打开 AntBrowser 数据库")?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(|_| "无法锁定 AntBrowser 数据库")?;
+    if !table_exists(&connection, "browser_profile_extensions") {
+        return Ok(());
+    }
+    let has_runtime = table_exists(&connection, "browser_profile_extension_runtime");
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|_| "无法开始 AntBrowser 扩展清理事务")?;
+    transaction
+        .execute(
+            "DELETE FROM browser_profile_extensions
+             WHERE profile_id = ?1 AND extension_id LIKE 'share-my-window-%'",
+            params![profile_id],
+        )
+        .map_err(|_| "清理 AntBrowser 环境扩展绑定失败")?;
+    if has_runtime {
+        transaction
+            .execute(
+                "DELETE FROM browser_profile_extension_runtime
+                 WHERE profile_id = ?1
+                   AND extension_id LIKE 'share-my-window-%'
+                   AND status = 'error'
+                   AND runtime_extension_id = ''",
+                params![profile_id],
+            )
+            .map_err(|_| "清理 AntBrowser 扩展异常记录失败")?;
+    }
+    transaction
+        .commit()
+        .map_err(|_| "提交 AntBrowser 扩展清理失败")?;
+    Ok(())
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn register_extension_in_database(
     database: &Path,
     profile_id: &str,
@@ -1489,6 +1566,7 @@ fn register_extension_in_database(
     Ok(())
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn ensure_extension_tables(connection: &Connection) -> Result<(), String> {
     for table in [
         "browser_extensions",
@@ -1510,6 +1588,7 @@ fn ensure_extension_tables(connection: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn same_path(left: &str, right: &str) -> bool {
     Path::new(left)
         .canonicalize()
@@ -1517,6 +1596,7 @@ fn same_path(left: &str, right: &str) -> bool {
         .unwrap_or_else(|_| left.eq_ignore_ascii_case(right))
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn chrono_like_now() -> String {
     // RFC3339 UTC without adding a second time dependency.
     let now = std::time::SystemTime::now()
@@ -1534,6 +1614,7 @@ fn chrono_like_now() -> String {
     )
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -1631,6 +1712,81 @@ mod tests {
             &install_dir,
             &extension.canonicalize().unwrap().to_string_lossy()
         ));
+        connection.close().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clears_only_managed_extensions_and_failed_runtime_entries_for_profile() {
+        let root = std::env::temp_dir().join(format!("swm-ant-clear-{}", crate::random_token()));
+        fs::create_dir_all(&root).unwrap();
+        let database = root.join("app.db");
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE browser_profile_extensions (
+                    profile_id TEXT NOT NULL, extension_id TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (profile_id, extension_id)
+                );
+                CREATE TABLE browser_profile_extension_runtime (
+                    profile_id TEXT NOT NULL, extension_id TEXT NOT NULL,
+                    runtime_extension_id TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (profile_id, extension_id)
+                );
+                INSERT INTO browser_profile_extensions (profile_id, extension_id) VALUES
+                    ('profile-a', 'keep-user-ext'),
+                    ('profile-a', 'share-my-window-host-1'),
+                    ('profile-b', 'share-my-window-host-2');
+                INSERT INTO browser_profile_extension_runtime
+                    (profile_id, extension_id, runtime_extension_id, status) VALUES
+                    ('profile-a', 'share-my-window-host-1', '', 'error'),
+                    ('profile-a', 'keep-user-ext', 'abcd', 'installed'),
+                    ('profile-b', 'share-my-window-host-2', '', 'error');
+                "#,
+            )
+            .unwrap();
+        connection.close().unwrap();
+
+        clear_managed_extension_in_database(&database, "profile-a").unwrap();
+
+        let connection = Connection::open(&database).unwrap();
+        let remaining_a: Vec<String> = {
+            let mut stmt = connection
+                .prepare(
+                    "SELECT extension_id FROM browser_profile_extensions
+                     WHERE profile_id = 'profile-a' ORDER BY extension_id",
+                )
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(remaining_a, ["keep-user-ext"]);
+        let remaining_b: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM browser_profile_extensions WHERE profile_id = 'profile-b'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_b, 1);
+        let runtime_a: Vec<String> = {
+            let mut stmt = connection
+                .prepare(
+                    "SELECT extension_id FROM browser_profile_extension_runtime
+                     WHERE profile_id = 'profile-a' ORDER BY extension_id",
+                )
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(runtime_a, ["keep-user-ext"]);
         connection.close().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
