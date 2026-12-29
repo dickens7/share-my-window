@@ -194,11 +194,15 @@ pub(crate) fn discover_executable() -> Option<String> {
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 foreach ($root in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
   foreach ($app in Get-ItemProperty $root -ErrorAction SilentlyContinue) {
-    if ($app.DisplayName -eq 'Ant Browser' -and $app.InstallLocation) {
+    if (($app.DisplayName -like 'Ant Browser*' -or $app.DisplayName -like 'AntBrowser*') -and $app.InstallLocation) {
       $exe = Join-Path $app.InstallLocation 'ant-chrome.exe'
       if (Test-Path -LiteralPath $exe -PathType Leaf) { ConvertTo-Json -Compress ([string]$exe); exit }
     }
   }
+}
+$proc = Get-Process -Name 'ant-chrome' -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
+if ($proc -and (Test-Path -LiteralPath $proc.Path -PathType Leaf)) {
+  ConvertTo-Json -Compress ([string]$proc.Path)
 }
 "#;
         let output = std::process::Command::new("powershell.exe")

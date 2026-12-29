@@ -533,23 +533,40 @@
     return primary;
   }
 
-  function buildFingerprintArgs(form) {
+  function randomFingerprintSeed() {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return String(100_000_000 + (buf[0] % 3_900_000_000));
+    }
+    return String(100_000_000 + Math.floor(Math.random() * 3_900_000_000));
+  }
+
+  function buildFingerprintArgs(form, launchArgs = []) {
+    const rawSeed = (form.elements.fpSeed?.value || '').trim();
+    const seed = /^\d+$/.test(rawSeed) ? rawSeed : randomFingerprintSeed();
     const brand = form.elements.fpBrand.value.trim();
     const platform = form.elements.fpPlatform.value.trim();
     const lang = form.elements.fpLang.value.trim();
     const timezone = form.elements.fpTimezone.value.trim();
-    if (!brand && !platform && !lang && !timezone) return [];
-    const args = [];
+    const hardwareConcurrency = (form.elements.fpHardwareConcurrency?.value || '').trim();
+    const windowSize = (form.elements.fpWindowSize?.value || '').trim();
+    const hasCustomWindowSize = launchArgs.some(arg => arg.toLowerCase().startsWith('--window-size='));
+    if (!rawSeed && !brand && !platform && !lang && !timezone && !hardwareConcurrency && !windowSize) return [];
+    const args = [`--fingerprint=${seed}`];
     if (brand) args.push(`--fingerprint-brand=${brand}`);
     if (platform) args.push(`--fingerprint-platform=${platform}`);
+    if (hardwareConcurrency) args.push(`--fingerprint-hardware-concurrency=${hardwareConcurrency}`);
     if (lang) {
       args.push(`--lang=${lang}`);
       const acceptLang = buildAcceptLanguage(lang);
       if (acceptLang) args.push(`--accept-lang=${acceptLang}`);
     }
     if (timezone) args.push(`--timezone=${timezone}`);
+    if (windowSize && !hasCustomWindowSize) args.push(`--window-size=${windowSize}`);
     args.push(
       '--disable-non-proxied-udp',
+      '--webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--fingerprinting-canvas-image-data-noise',
       '--fingerprinting-client-rects-noise',
     );
@@ -575,6 +592,10 @@
         const firstNonDirect = poolProxies.find(p => p.proxyId !== '__direct__');
         proxySelect.value = (firstNonDirect || poolProxies[0]).proxyId;
       }
+    } else if (state.antOptionsLoading) {
+      const loadingOption = new Option('正在读取 Ant 代理池…', '');
+      loadingOption.disabled = true;
+      proxySelect.add(loadingOption);
     }
 
     const groupSelect = $('#ant-group-select');
@@ -1022,9 +1043,11 @@
     if (!form) return;
     const proxyMode = $('#ant-proxy-mode').value;
     const hasPoolProxies = (state.antOptions?.proxies?.length || 0) > 0;
+    const showProxySelect = proxyMode === 'pool' && (hasPoolProxies || state.antOptionsLoading);
     $('#ant-proxy-pool-wrap').hidden = proxyMode !== 'pool';
-    $('#ant-proxy-select-wrap').hidden = proxyMode !== 'pool' || !hasPoolProxies;
-    $('#ant-proxy-manual-wrap').hidden = proxyMode !== 'pool' || hasPoolProxies;
+    $('#ant-proxy-select-wrap').hidden = !showProxySelect;
+    $('#ant-proxy-manual-wrap').hidden = proxyMode !== 'pool' || showProxySelect;
+    $('#ant-proxy-select').disabled = state.antOptionsLoading && !hasPoolProxies;
     $('#ant-proxy-custom-wrap').hidden = proxyMode !== 'custom';
 
     const register = $('#ant-create-register').checked;
@@ -1043,7 +1066,15 @@
     const form = $('#create-ant-form');
     form.reset();
     $('#ant-create-register').checked = true;
-    $('#ant-proxy-mode').value = 'direct';
+    $('#ant-proxy-mode').value = 'pool';
+    form.elements.restoreLastSession.value = 'disabled';
+    form.elements.fpSeed.value = randomFingerprintSeed();
+    form.elements.fpBrand.value = 'Chrome';
+    form.elements.fpPlatform.value = 'windows';
+    form.elements.fpLang.value = 'en-US';
+    form.elements.fpTimezone.value = 'Asia/Singapore';
+    form.elements.fpHardwareConcurrency.value = '8';
+    form.elements.fpWindowSize.value = '1440,900';
     $('#create-ant-advanced').open = false;
     $('#create-ant-error').hidden = true;
     syncCreateAntUi();
@@ -2439,6 +2470,10 @@
       }
     }
 
+    const launchArgs = form.elements.launchArgs.value
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean);
     const register = $('#ant-create-register').checked;
     const payload = {
       profileName,
@@ -2453,11 +2488,8 @@
       launchCode: form.elements.launchCode.value.trim(),
       restoreLastSession: form.elements.restoreLastSession.value.trim(),
       memoryLimitMb: Math.max(0, Math.floor(Number(form.elements.memoryLimitMb.value) || 0)),
-      fingerprintArgs: buildFingerprintArgs(form),
-      launchArgs: form.elements.launchArgs.value
-        .split(/\r?\n/)
-        .map(line => line.trim())
-        .filter(Boolean),
+      fingerprintArgs: buildFingerprintArgs(form, launchArgs),
+      launchArgs,
     };
 
     submit.disabled = true;

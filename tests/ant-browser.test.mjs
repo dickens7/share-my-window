@@ -833,3 +833,21 @@ test('management console binds and triggers AntBrowser automation scripts secure
     }
   }
 });
+
+test('create Ant instance modal defaults to optimized Singapore profile and Ant proxy pool list', async () => {
+  const html = await readFile(resolve('web/manage.html'), 'utf8');
+  const js = await readFile(resolve('web/manage.js'), 'utf8');
+  assert.match(html, /<option value="pool" selected>从 Ant 代理池选择<\/option>/);
+  assert.match(html, /<div id="ant-proxy-pool-wrap">/);
+  assert.match(html, /<option value="disabled" selected>关闭：不恢复历史标签（推荐）<\/option>/);
+  assert.match(html, /<option value="Chrome" selected>Chrome<\/option>/);
+  assert.match(html, /<option value="windows" selected>Windows<\/option>/);
+  assert.match(html, /<option value="en-US" selected>English US \(en-US\)<\/option>/);
+  assert.match(html, /<option value="Asia\/Singapore" selected>Asia\/Singapore \(UTC\+8\)<\/option>/);
+  assert.match(html, /<option value="8" selected>8 核<\/option>/);
+  assert.match(html, /<option value="1440,900" selected>1440 × 900<\/option>/);
+  assert.match(js, /\$\('#ant-proxy-mode'\)\.value = 'pool';/);
+  assert.match(js, /form\.elements\.fpTimezone\.value = 'Asia\/Singapore';/);
+  assert.match(js, /--webrtc-ip-handling-policy=disable_non_proxied_udp/);
+  assert.match(js, /--fingerprint-hardware-concurrency=/);
+});
